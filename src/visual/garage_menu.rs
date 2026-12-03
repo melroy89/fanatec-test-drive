@@ -40,6 +40,7 @@ pub(super) struct Note;
 pub(super) struct Heading;
 #[derive(Resource, Default)]
 pub(super) struct Menu {
+    selected: Option<KeyCode>,
     items: Vec<(String, i32)>,
     index: usize,
     draft: i32,
@@ -47,9 +48,9 @@ pub(super) struct Menu {
     page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
-const GOLD: Color = Color::srgb(0.98, 0.77, 0.31);
-const PANEL: Color = Color::srgba(0.052, 0.068, 0.077, 0.98);
-const TILE: Color = Color::srgb(0.10, 0.125, 0.135);
+pub(crate) const ACCENT: Color = Color::srgb(0.49, 0.70, 1.0);
+pub(crate) const PANEL: Color = Color::srgba(0.035, 0.059, 0.10, 0.96);
+const TILE: Color = Color::srgb(0.085, 0.123, 0.18);
 const PALE: Color = Color::srgb(0.68, 0.73, 0.74);
 const INK: Color = Color::srgb(0.07, 0.08, 0.08);
 fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
@@ -63,6 +64,44 @@ fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
         TextColor(color),
     )
 }
+const RESPONSE: [(KeyCode, &str, &str); 4] = [
+    (
+        KeyCode::KeyA,
+        "Static damping",
+        "Sets the damper strength at rest and at speed. Lower it for a lighter wheel.",
+    ),
+    (
+        KeyCode::KeyB,
+        "Dynamic damping",
+        "Adds resistance as speed rises. Lower it if fast corners feel heavy.",
+    ),
+    (
+        KeyCode::KeyZ,
+        "Steering dead zone",
+        "Ignores movement either side of centre. Raise it just enough to remove unwanted steering at rest.",
+    ),
+    (
+        KeyCode::KeyL,
+        "Game steering lock",
+        "Sets total steering travel from left to right. Match the base for a one-to-one response, or reduce the angle to reach full steering sooner.",
+    ),
+];
+const LOCKS: [u16; 11] = [0, 180, 270, 360, 540, 720, 900, 1080, 1440, 1800, 2520];
+fn steps(key: KeyCode, s: &Session) -> (usize, usize) {
+    match key {
+        KeyCode::KeyA => (s.damping[0] as usize / 10, 10),
+        KeyCode::KeyB => (s.damping[1] as usize / 10, 10),
+        KeyCode::KeyZ => (s.dead_degrees as usize, 20),
+        _ => (
+            LOCKS.iter().position(|v| *v == s.lock_degrees).unwrap_or(0),
+            LOCKS.len() - 1,
+        ),
+    }
+}
+#[derive(Component)]
+pub(super) struct RangeFill(KeyCode);
+#[derive(Component)]
+pub(super) struct Help;
 fn row(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -83,7 +122,7 @@ fn row(
                 flex_grow: if tab { 1. } else { 0. },
                 ..default()
             },
-            BackgroundColor(if primary { GOLD } else { TILE }),
+            BackgroundColor(if primary { ACCENT } else { TILE }),
         ))
         .with_children(|c| {
             c.spawn(text(
@@ -92,6 +131,31 @@ fn row(
                 if tab { 17. } else { 20. },
                 if primary { INK } else { Color::WHITE },
             ));
+            if let Action::Key(key) = action
+                && RESPONSE.iter().any(|r| r.0 == key)
+            {
+                c.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(14),
+                        right: px(14),
+                        bottom: px(3),
+                        height: px(3),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.22, 0.28, 0.36)),
+                ))
+                .with_children(|track| {
+                    track.spawn((
+                        RangeFill(key),
+                        Node {
+                            height: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(ACCENT),
+                    ));
+                });
+            }
             if !tab {
                 c.spawn((
                     Value(action),
@@ -121,13 +185,31 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
         BackgroundColor(PANEL),
     ))
     .with_children(|c| {
+        c.spawn((
+            Help,
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(102),
+                top: px(0),
+                width: px(242),
+                padding: UiRect::all(px(20)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(12),
+                ..default()
+            },
+            BackgroundColor(PANEL),
+        ))
+        .with_children(|rail| {
+            rail.spawn(text(&font, "CONTROL GUIDE", 16., ACCENT));
+            rail.spawn((GuideText, text(&font, "", 20., Color::WHITE)));
+        });
         c.spawn((Node {
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
             ..default()
         },))
             .with_children(|bar| {
-                bar.spawn(text(&font, "GARAGE", 18., GOLD));
+                bar.spawn(text(&font, "GARAGE", 18., ACCENT));
                 row(
                     bar,
                     &font,
@@ -194,7 +276,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                                     width: px(0),
                                     ..default()
                                 },
-                                BackgroundColor(GOLD),
+                                BackgroundColor(ACCENT),
                             ));
                         });
                 });
@@ -343,6 +425,27 @@ pub(super) fn interact(
     if k.just_pressed(KeyCode::KeyK) || k.just_pressed(KeyCode::KeyP) {
         menu.page = Page::Wheel;
     }
+    let mut set_step = None;
+    if menu.page == Page::Response {
+        let mut i = RESPONSE
+            .iter()
+            .position(|r| Some(r.0) == menu.selected)
+            .unwrap_or(0);
+        if k.just_pressed(KeyCode::ArrowDown) {
+            i = (i + 1) % 4;
+        }
+        if k.just_pressed(KeyCode::ArrowUp) {
+            i = (i + 3) % 4;
+        }
+        menu.selected = Some(RESPONSE[i].0);
+        let (value, max) = steps(RESPONSE[i].0, &s);
+        if k.just_pressed(KeyCode::ArrowLeft) {
+            set_step = Some((RESPONSE[i].0, value.saturating_sub(1)));
+        }
+        if k.just_pressed(KeyCode::ArrowRight) {
+            set_step = Some((RESPONSE[i].0, (value + 1).min(max)));
+        }
+    }
     let before = menu.page;
     let page = menu.page;
     for (row, node, tr, mut bg) in &mut rows {
@@ -356,15 +459,18 @@ pub(super) fn interact(
         let hover = enabled
             && w.physical_cursor_position()
                 .is_some_and(|p| node.contains_point(*tr, p));
-        let active = matches!(row.1,Action::Tab(p) if p==page);
+        let active = matches!(row.1,Action::Tab(p) if p==page)
+            || matches!(row.1,Action::Key(key) if page==Page::Response && Some(key)==menu.selected);
         bg.0 = if matches!(row.1, Action::Key(KeyCode::F6 | KeyCode::KeyK)) {
             if hover {
-                Color::srgb(1., 0.87, 0.54)
+                Color::srgb(0.70, 0.82, 1.)
             } else {
-                GOLD
+                ACCENT
             }
-        } else if hover || active {
-            Color::srgb(0.23, 0.28, 0.29)
+        } else if active {
+            Color::srgb(0.15, 0.27, 0.43)
+        } else if hover {
+            Color::srgb(0.14, 0.18, 0.24)
         } else if enabled {
             TILE
         } else {
@@ -373,6 +479,23 @@ pub(super) fn interact(
         if hover && mouse.just_pressed(MouseButton::Left) {
             match row.1 {
                 Action::Tab(p) => menu.page = p,
+                Action::Key(key)
+                    if page == Page::Response && RESPONSE.iter().any(|r| r.0 == key) =>
+                {
+                    menu.selected = Some(key);
+                    if let Some(local) = tr
+                        .try_inverse()
+                        .zip(w.physical_cursor_position())
+                        .map(|(inv, p)| inv.transform_point2(p))
+                    {
+                        let margin = 14. / node.inverse_scale_factor();
+                        let fraction = ((local.x + node.size().x / 2. - margin)
+                            / (node.size().x - 2. * margin))
+                            .clamp(0., 1.);
+                        set_step =
+                            Some((key, (fraction * steps(key, &s).1 as f32).round() as usize));
+                    }
+                }
                 Action::Key(key) => menu.clicked = Some(key),
             }
         }
@@ -382,26 +505,24 @@ pub(super) fn interact(
     if menu.page == Page::Response
         && s.wheel.is_some()
         && s.replay.is_none()
-        && (pressed(KeyCode::KeyZ)
-            || pressed(KeyCode::KeyL)
-            || pressed(KeyCode::KeyA)
-            || pressed(KeyCode::KeyB))
+        && (set_step.is_some() || RESPONSE.iter().any(|r| pressed(r.0)))
     {
-        for (i, key) in [KeyCode::KeyA, KeyCode::KeyB].into_iter().enumerate() {
-            if pressed(key) {
-                s.damping[i] = (s.damping[i] + 10) % 110;
+        let (key, value) = set_step.unwrap_or_else(|| {
+            let key = RESPONSE.iter().find(|r| pressed(r.0)).unwrap().0;
+            let (n, max) = steps(key, &s);
+            (key, (n + 1) % (max + 1))
+        });
+        menu.selected = Some(key);
+        match key {
+            KeyCode::KeyZ => s.dead_degrees = value as u16,
+            KeyCode::KeyL => s.lock_degrees = LOCKS[value],
+            _ => {
+                let i = usize::from(key == KeyCode::KeyB);
+                s.damping[i] = (value * 10) as u8;
                 let tick = s.car.tick;
-                let v = s.damping;
-                s.tape.damping_changes.insert(tick, v);
+                let damping = s.damping;
+                s.tape.damping_changes.insert(tick, damping);
             }
-        }
-        if pressed(KeyCode::KeyZ) {
-            s.dead_degrees = (s.dead_degrees + 1) % 21;
-        }
-        if pressed(KeyCode::KeyL) {
-            let locks = [0, 180, 270, 360, 540, 720, 900, 1080, 1440, 1800, 2520];
-            let i = locks.iter().position(|v| *v == s.lock_degrees).unwrap_or(0);
-            s.lock_degrees = locks[(i + 1) % locks.len()];
         }
         if let Err(e) = drive_settings::save(&s) {
             menu.status = e.to_string();
@@ -495,7 +616,7 @@ pub(super) fn layout(
     >,
 ) {
     scale.0 = if v.garage {
-        (w.height() / 770.).min(w.width() / 664.).clamp(0.42, 1.3)
+        (w.height() / 770.).min(w.width() / 924.).clamp(0.42, 1.3)
     } else {
         1.
     };
@@ -876,5 +997,34 @@ pub(super) fn live_inputs(
     };
     if label.0 != display {
         label.0 = display;
+    }
+}
+
+#[derive(Component)]
+pub(super) struct GuideText;
+pub(super) fn guide(
+    menu: Res<Menu>,
+    v: Res<View>,
+    s: NonSend<Session>,
+    mut caption: Single<&mut Text, With<GuideText>>,
+    mut bars: Query<(&RangeFill, &mut Node)>,
+) {
+    if !v.garage {
+        return;
+    }
+    let body=match menu.page{
+        Page::Response=>{let (_,name,help)=RESPONSE.iter().find(|r|Some(r.0)==menu.selected).unwrap_or(&RESPONSE[0]);format!("{name}\n\n{help}\n\nClick a range to set its value. Use up/down to select and left/right to adjust.")},
+        Page::Drive=>"Next drive\n\nChoose the course and controller, then start the drive. The current session is saved first.".into(),
+        Page::Wheel=>"Input check\n\nTurn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
+        Page::Signals=>"Hardware inputs\n\nEach channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
+        Page::Base=>"Physical wheelbase\n\nChanges take effect on the base when you apply them. The game then reads the value back from the driver.".into(),
+        Page::Data=>"Session recording\n\nChoose which signals to log. USB recording requires a readable monitor for the selected wheel.".into()
+    };
+    if caption.0 != body {
+        caption.0 = body;
+    }
+    for (bar, mut node) in &mut bars {
+        let (n, max) = steps(bar.0, &s);
+        node.width = percent(100. * n as f32 / max as f32);
     }
 }

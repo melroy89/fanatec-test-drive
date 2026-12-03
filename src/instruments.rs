@@ -308,7 +308,7 @@ pub(super) fn setup_map(
             ..default()
         },
         BorderColor::all(Color::srgb(0.10, 0.12, 0.13)),
-        BackgroundColor(Color::srgb(1., 0.74, 0.12)),
+        BackgroundColor(super::visual::garage_menu::ACCENT),
     ));
     c.insert_resource(CourseMap { origin, scale });
 }

@@ -1,4 +1,4 @@
-mod garage_menu;
+pub(crate) mod garage_menu;
 use super::instruments::Instruments;
 use super::*;
 use bevy::prelude::*;
@@ -107,6 +107,7 @@ pub fn run(mut s: Session) -> anyhow::Result<()> {
                 garage_menu::layout,
                 garage_menu::labels,
                 garage_menu::meters,
+                garage_menu::guide,
                 garage_menu::live_inputs,
                 circuit_art::face_trees,
                 instruments::graph,
@@ -308,8 +309,8 @@ fn setup(
             font_size: FontSize::Px(42.),
             ..default()
         },
-        TextColor(Color::srgb(1., 0.90, 0.57)),
-        BackgroundColor(Color::srgba(0.035, 0.048, 0.054, 0.92)),
+        TextColor(garage_menu::ACCENT),
+        BackgroundColor(garage_menu::PANEL),
         Node {
             position_type: PositionType::Absolute,
             right: px(28),
@@ -328,7 +329,7 @@ fn setup(
             ..default()
         },
         TextColor(Color::WHITE),
-        BackgroundColor(Color::srgba(0.03, 0.06, 0.07, 0.88)),
+        BackgroundColor(garage_menu::PANEL),
         Node {
             position_type: PositionType::Absolute,
             left: px(18),
@@ -424,7 +425,7 @@ fn drive(
     if view.wizard.is_some() || view.binding.is_some() {
         return;
     }
-    let key = |k| u8::from(keys.pressed(k)) as f64;
+    let key = |k| u8::from(!view.garage && keys.pressed(k)) as f64;
     let i = Input {
         steer: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
         gas: key(KeyCode::ArrowUp),
