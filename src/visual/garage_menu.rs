@@ -6,6 +6,7 @@ pub(super) enum Page {
     #[default]
     Drive,
     Wheel,
+    Signals,
     Response,
     Base,
     Data,
@@ -14,6 +15,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Self::Drive => "Drive setup",
+            Self::Signals => "Hardware inputs",
             Self::Wheel => "Wheel & pedals",
             Self::Response => "Game response",
             Self::Base => "Wheelbase tuning",
@@ -69,7 +71,7 @@ fn row(
     label: &str,
 ) {
     let tab = matches!(action, Action::Tab(_));
-    let primary = matches!(action, Action::Key(KeyCode::F6));
+    let primary = matches!(action, Action::Key(KeyCode::F6 | KeyCode::KeyK));
     parent
         .spawn((
             Row(page, action),
@@ -108,7 +110,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             position_type: PositionType::Absolute,
             left: px(28),
             top: px(28),
-            width: px(488),
+            width: px(598),
             max_width: percent(94),
             padding: UiRect::all(px(22)),
             row_gap: px(5),
@@ -144,6 +146,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             for (p, name) in [
                 (Page::Drive, "Drive"),
                 (Page::Wheel, "Wheel"),
+                (Page::Signals, "Inputs"),
                 (Page::Response, "Response"),
                 (Page::Base, "Base"),
                 (Page::Data, "Data"),
@@ -161,14 +164,19 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
         ))
         .with_children(|c| {
             for (i, name) in ["Steering", "Throttle", "Brake"].into_iter().enumerate() {
-                c.spawn(Node {
-                    width: percent(32.),
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(6),
-                    ..default()
-                })
+                c.spawn((
+                    Node {
+                        padding: UiRect::all(px(14)),
+                        width: percent(32.),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(6),
+                        ..default()
+                    },
+                    BackgroundColor(TILE),
+                ))
                 .with_children(|meter| {
                     meter.spawn(text(&font, name, 17., PALE));
+                    meter.spawn((Reading(i), text(&font, "", 38., Color::WHITE)));
                     meter
                         .spawn((
                             Node {
@@ -176,7 +184,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                                 width: percent(100),
                                 ..default()
                             },
-                            BackgroundColor(TILE),
+                            BackgroundColor(Color::srgb(0.24, 0.27, 0.28)),
                         ))
                         .with_children(|track| {
                             track.spawn((
@@ -189,6 +197,34 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                                 BackgroundColor(GOLD),
                             ));
                         });
+                });
+            }
+        });
+        c.spawn((
+            AxisGrid,
+            Node {
+                display: Display::None,
+                flex_wrap: FlexWrap::Wrap,
+                column_gap: px(5),
+                row_gap: px(5),
+                ..default()
+            },
+        ))
+        .with_children(|grid| {
+            for n in 0..64 {
+                grid.spawn((
+                    AxisCell(n),
+                    Node {
+                        width: percent(32.),
+                        padding: UiRect::all(px(8)),
+                        flex_direction: FlexDirection::Column,
+                        ..default()
+                    },
+                    BackgroundColor(TILE),
+                ))
+                .with_children(|cell| {
+                    cell.spawn((AxisName(n), text(&font, "", 15., PALE)));
+                    cell.spawn((AxisReading(n), text(&font, "", 22., Color::WHITE)));
                 });
             }
         });
@@ -216,9 +252,9 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
             (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
             (Page::Wheel, KeyCode::Enter, "Capture position"),
-            (Page::Wheel, KeyCode::BracketLeft, "Reduce force gain"),
-            (Page::Wheel, KeyCode::BracketRight, "Increase force gain"),
-            (Page::Wheel, KeyCode::KeyF, "Solo effect"),
+            (Page::Response, KeyCode::BracketLeft, "Reduce force gain"),
+            (Page::Response, KeyCode::BracketRight, "Increase force gain"),
+            (Page::Response, KeyCode::KeyF, "Solo effect"),
             (Page::Data, KeyCode::KeyT, "Telemetry recording"),
             (Page::Data, KeyCode::KeyU, "USB recording"),
         ] {
@@ -297,7 +333,8 @@ pub(super) fn interact(
     if k.just_pressed(KeyCode::Tab) {
         menu.page = match menu.page {
             Page::Drive => Page::Wheel,
-            Page::Wheel => Page::Response,
+            Page::Wheel => Page::Signals,
+            Page::Signals => Page::Response,
             Page::Response => Page::Base,
             Page::Base => Page::Data,
             Page::Data => Page::Drive,
@@ -320,7 +357,7 @@ pub(super) fn interact(
             && w.physical_cursor_position()
                 .is_some_and(|p| node.contains_point(*tr, p));
         let active = matches!(row.1,Action::Tab(p) if p==page);
-        bg.0 = if matches!(row.1, Action::Key(KeyCode::F6)) {
+        bg.0 = if matches!(row.1, Action::Key(KeyCode::F6 | KeyCode::KeyK)) {
             if hover {
                 Color::srgb(1., 0.87, 0.54)
             } else {
@@ -458,7 +495,7 @@ pub(super) fn layout(
     >,
 ) {
     scale.0 = if v.garage {
-        (w.height() / 690.).min(w.width() / 550.).clamp(0.42, 1.3)
+        (w.height() / 770.).min(w.width() / 664.).clamp(0.42, 1.3)
     } else {
         1.
     };
@@ -631,6 +668,7 @@ pub(super) fn labels(
                         )
                     }
                 }
+                Page::Signals => "Raw values reported by the active wheel.".into(),
                 Page::Wheel => {
                     if let Some(w) = &v.wizard {
                         w.prompt().to_owned()
@@ -644,36 +682,16 @@ pub(super) fn labels(
                     } else if s.wheel.is_none() || s.pilot || s.replay.is_some() {
                         "Start a manual drive with a wheel to map its controls.".into()
                     } else {
-                        let axes = s
-                            .calibration
-                            .as_ref()
-                            .map(|c| c.axes.as_slice())
-                            .unwrap_or(&s.opts.axes);
-                        let axis = |n: u16| match n {
-                            0 => "X".into(),
-                            1 => "Y".into(),
-                            2 => "Z".into(),
-                            3 => "RX".into(),
-                            4 => "RY".into(),
-                            5 => "RZ".into(),
-                            n => format!("ABS {n}"),
-                        };
-                        format!(
-                            "Steering {}    Throttle {}  {:.0}%    Brake {}  {:.0}%\nProfile {}    Force gain {}%    {}\n{}",
-                            axis(axes[0]),
-                            axis(axes[1]),
-                            s.input.gas * 100.,
-                            axis(axes[2]),
-                            s.input.brake * 100.,
-                            s.opts.profile,
-                            s.opts.gain,
-                            if s.armed { "FFB on" } else { "FFB off" },
-                            if v.setup_message.is_empty() {
-                                &v.inventory
-                            } else {
-                                &v.setup_message
-                            }
-                        )
+                        if v.setup_message.is_empty() {
+                            format!(
+                                "Profile {}    ·    {}    ·    Feedback {}",
+                                s.opts.profile,
+                                s.wheel.as_ref().and_then(|w| w.0.name()).unwrap_or("Wheel"),
+                                if s.armed { "on" } else { "off" }
+                            )
+                        } else {
+                            v.setup_message.clone()
+                        }
                     }
                 }
             }
@@ -688,16 +706,45 @@ pub(super) fn labels(
 pub(super) struct Meters;
 #[derive(Component)]
 pub(super) struct Fill(usize);
+#[derive(Component)]
+pub(super) struct Reading(usize);
 pub(super) fn meters(
     s: NonSend<Session>,
     m: Res<Menu>,
     v: Res<View>,
+    mut readings: Query<(&Reading, &mut Text)>,
     mut nodes: Query<(&mut Node, Option<&Fill>), Or<(With<Meters>, With<Fill>)>>,
 ) {
+    for (reading, mut t) in &mut readings {
+        let n = reading.0;
+        let val = if n == 0 {
+            format!(
+                "{:+.0}°",
+                s.input.steer
+                    * f64::from(if s.lock_degrees == 0 {
+                        s.physical_degrees
+                    } else {
+                        s.lock_degrees
+                    })
+                    / 2.
+            )
+        } else {
+            format!("{:.0}%", [s.input.gas, s.input.brake][n - 1] * 100.)
+        };
+        if t.0 != val {
+            t.0 = val;
+        }
+    }
     for (mut node, fill) in &mut nodes {
         if let Some(fill) = fill {
             let value = [(s.input.steer + 1.) * 0.5, s.input.gas, s.input.brake][fill.0];
-            node.width = percent((value * 100.) as f32);
+            if fill.0 == 0 {
+                node.position_type = PositionType::Absolute;
+                node.left = percent((value.min(0.5) * 100.) as f32);
+                node.width = percent(((value - 0.5).abs() * 100.).max(1.) as f32);
+            } else {
+                node.width = percent((value * 100.) as f32);
+            }
         } else {
             node.display = if m.page == Page::Wheel && v.garage && s.wheel.is_some() {
                 Display::Flex
@@ -710,6 +757,14 @@ pub(super) fn meters(
 
 #[derive(Component)]
 pub(super) struct LiveInputs;
+#[derive(Component)]
+pub(super) struct AxisGrid;
+#[derive(Component)]
+pub(super) struct AxisCell(usize);
+#[derive(Component)]
+pub(super) struct AxisName(usize);
+#[derive(Component)]
+pub(super) struct AxisReading(usize);
 pub(super) fn live_inputs(
     s: NonSend<Session>,
     menu: Res<Menu>,
@@ -717,12 +772,23 @@ pub(super) fn live_inputs(
     mut last: Local<Vec<u16>>,
     mut recent: Local<String>,
     mut panel: Single<(&mut Node, &mut Text), With<LiveInputs>>,
+    mut grid: Single<&mut Node, (With<AxisGrid>, Without<LiveInputs>, Without<AxisCell>)>,
+    mut cells: Query<(&AxisCell, &mut Node), Without<LiveInputs>>,
+    mut axis_text: Query<
+        (&mut Text, Option<&AxisName>, Option<&AxisReading>),
+        (Or<(With<AxisName>, With<AxisReading>)>, Without<LiveInputs>),
+    >,
 ) {
     let (node, label) = &mut *panel;
+    grid.display = if menu.page == Page::Signals && s.wheel.is_some() {
+        Display::Flex
+    } else {
+        Display::None
+    };
     let Some(wheel) = s
         .wheel
         .as_ref()
-        .filter(|_| view.garage && menu.page == Page::Wheel)
+        .filter(|_| view.garage && matches!(menu.page, Page::Wheel | Page::Signals))
     else {
         node.display = Display::None;
         return;
@@ -748,11 +814,9 @@ pub(super) fn live_inputs(
                 17 => "Hat Y".into(),
                 n => format!("ABS {n}"),
             };
-            format!(
-                "{name}  {} [{}..{}]",
-                info.value(),
-                info.minimum(),
-                info.maximum()
+            (
+                format!("{name}    {}..{}", info.minimum(), info.maximum()),
+                format!("{}", info.value()),
             )
         })
         .collect();
@@ -771,16 +835,45 @@ pub(super) fn live_inputs(
         .collect::<Vec<_>>()
         .join(", ");
     *last = held;
-    let rows = axes
-        .chunks(3)
-        .map(|a| a.join("     "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let display = format!(
-        "Live axes · raw value [range]\n{rows}\nHeld   {}\nLast   {}",
-        if names.is_empty() { "None" } else { &names },
-        if recent.is_empty() { "—" } else { &recent }
-    );
+    if menu.page == Page::Signals {
+        for (c, mut node) in &mut cells {
+            node.display = if c.0 < axes.len() {
+                Display::Flex
+            } else {
+                Display::None
+            };
+        }
+        for (mut t, name, value) in &mut axis_text {
+            let val = if let Some(n) = name {
+                axes.get(n.0).map(|a| &a.0)
+            } else {
+                axes.get(value.unwrap().0).map(|a| &a.1)
+            };
+            if let Some(val) = val
+                && t.0 != *val
+            {
+                t.0.clone_from(val);
+            }
+        }
+    }
+    let display = if menu.page == Page::Wheel {
+        format!(
+            "BUTTON ACTIVITY\n{}",
+            if !names.is_empty() {
+                &names
+            } else if !recent.is_empty() {
+                &recent
+            } else {
+                "Press a button or paddle"
+            }
+        )
+    } else {
+        format!(
+            "Held   {}\nLast   {}",
+            if names.is_empty() { "None" } else { &names },
+            if recent.is_empty() { "—" } else { &recent }
+        )
+    };
     if label.0 != display {
         label.0 = display;
     }
