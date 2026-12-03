@@ -22,7 +22,7 @@ The 458 m alpine circuit links sweeping bends, a slalom, cobblestones and kerbs.
 
 ![Garage wheel setup with live pedal meters](docs/wheel-garage.jpg)
 
-For in-game setup, choose your wheel and Manual in the garage, press **F6**, then reopen the garage. Press **K** and follow the steering, accelerator and brake prompts. Press **P** to bind downshift and upshift. Both procedures disarm force output. Press **F6** with the wheel’s FFB option selected to drive. The game saves bindings under the active profile in your user configuration directory.
+For in-game setup, choose your wheel and Manual in the garage, press **F6**, then reopen the garage. Press **K** and follow the steering, accelerator and brake prompts. Profile 1 uses ABS 2 for the accelerator and ABS 5 for the brake. Both default to high when released, with the clutch unassigned. Profile 2 starts with accelerator ABS 1, brake ABS 5 and clutch ABS 2. On the **Wheel** page, click an axis row to cycle through available inputs. The clutch row also offers **Unassigned**. On **Wheel**, click **Invert accelerator** or **Invert brake** to reverse that pedal and save the change to the active profile. On **Response**, set the release dead zone and full-press point independently for each pedal. Lower **Full brake at** to reach maximum braking with less pressure. Press **P** to bind downshift and upshift. Both procedures disarm force output. Press **F6** with the wheel’s FFB option selected to drive. The game saves bindings under the active profile in your user configuration directory.
 
 For command-line setup, list the devices, select the wheel’s event path and follow the calibration prompts. The path below is the CSL DD used for testing.
 

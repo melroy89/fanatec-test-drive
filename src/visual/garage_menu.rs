@@ -46,7 +46,7 @@ pub(super) struct Menu {
     draft: i32,
     status: String,
     response_error: String,
-    page: Page,
+    pub(super) page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
 pub(crate) const ACCENT: Color = Color::srgb(0.49, 0.70, 1.0);
@@ -65,7 +65,7 @@ fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
         TextColor(color),
     )
 }
-const RESPONSE: [(KeyCode, &str, &str); 4] = [
+const RESPONSE: [(KeyCode, &str, &str); 8] = [
     (
         KeyCode::KeyA,
         "Static damping",
@@ -86,10 +86,38 @@ const RESPONSE: [(KeyCode, &str, &str); 4] = [
         "Game steering lock",
         "Sets total steering travel from left to right. Match the base for a one-to-one response, or reduce the angle to reach full steering sooner.",
     ),
+    (
+        KeyCode::F9,
+        "Throttle release dead zone",
+        "Ignore this much initial accelerator travel.",
+    ),
+    (
+        KeyCode::F10,
+        "Full throttle at",
+        "Reach full throttle at this percentage of calibrated pedal travel.",
+    ),
+    (
+        KeyCode::F11,
+        "Brake release dead zone",
+        "Ignore this much initial brake travel.",
+    ),
+    (
+        KeyCode::F12,
+        "Full brake at",
+        "Lower this percentage to reach full braking with less pressure.",
+    ),
 ];
 const LOCKS: [u16; 11] = [0, 180, 270, 360, 540, 720, 900, 1080, 1440, 1800, 2520];
 fn steps(key: KeyCode, s: &Session) -> (usize, usize) {
     match key {
+        KeyCode::F9 | KeyCode::F11 => (
+            s.pedal_ranges[usize::from(key == KeyCode::F11)].release as usize,
+            20,
+        ),
+        KeyCode::F10 | KeyCode::F12 => (
+            s.pedal_ranges[usize::from(key == KeyCode::F12)].full as usize - 25,
+            75,
+        ),
         KeyCode::KeyA => (s.damping[0] as usize / 10, 10),
         KeyCode::KeyB => (s.damping[1] as usize / 10, 10),
         KeyCode::KeyZ => (s.dead_degrees as usize, 20),
@@ -246,11 +274,14 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             },
         ))
         .with_children(|c| {
-            for (i, name) in ["Steering", "Throttle", "Brake"].into_iter().enumerate() {
+            for (i, name) in ["Steering", "Throttle", "Brake", "Clutch"]
+                .into_iter()
+                .enumerate()
+            {
                 c.spawn((
                     Node {
                         padding: UiRect::all(px(14)),
-                        width: percent(32.),
+                        width: percent(24.),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(6),
                         ..default()
@@ -319,19 +350,24 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                 ..default()
             },
         ));
+        for (key, label, _) in RESPONSE {
+            row(c, &font, Some(Page::Response), Action::Key(key), label);
+        }
         for (page, key, label) in [
             (Page::Drive, KeyCode::F2, "Course"),
             (Page::Drive, KeyCode::F3, "Controller"),
             (Page::Drive, KeyCode::F4, "Driving mode"),
             (Page::Drive, KeyCode::F5, "Binding profile"),
-            (Page::Response, KeyCode::KeyA, "Static damping"),
-            (Page::Response, KeyCode::KeyB, "Dynamic damping"),
             (Page::Base, KeyCode::KeyJ, "Driver setting"),
             (Page::Base, KeyCode::Minus, "Decrease value"),
             (Page::Base, KeyCode::Equal, "Increase value"),
             (Page::Base, KeyCode::KeyV, "Apply to wheelbase"),
-            (Page::Response, KeyCode::KeyZ, "Steering dead zone"),
-            (Page::Response, KeyCode::KeyL, "Game steering lock"),
+            (Page::Wheel, KeyCode::KeyQ, "Accelerator axis"),
+            (Page::Wheel, KeyCode::KeyW, "Brake axis"),
+            (Page::Wheel, KeyCode::KeyE, "Clutch axis"),
+            (Page::Wheel, KeyCode::KeyI, "Invert clutch"),
+            (Page::Wheel, KeyCode::F7, "Invert accelerator"),
+            (Page::Wheel, KeyCode::F8, "Invert brake"),
             (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
             (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
             (Page::Wheel, KeyCode::Enter, "Capture position"),
@@ -387,6 +423,12 @@ fn binding(view: &View) -> bool {
 fn available(key: KeyCode, s: &Session, v: &View) -> bool {
     match key {
         KeyCode::KeyK | KeyCode::KeyP => s.wheel.is_some() && !s.pilot && s.replay.is_none(),
+        KeyCode::KeyI => {
+            !binding(v) && s.opts.clutch_axis.is_some() && !s.pilot && s.replay.is_none()
+        }
+        KeyCode::KeyQ | KeyCode::KeyW | KeyCode::KeyE | KeyCode::F7 | KeyCode::F8 => {
+            !binding(v) && s.wheel.is_some() && !s.pilot && s.replay.is_none()
+        }
         KeyCode::Enter => binding(v),
         KeyCode::F6 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => !binding(v),
         KeyCode::KeyT => true,
@@ -433,10 +475,10 @@ pub(super) fn interact(
             .position(|r| Some(r.0) == menu.selected)
             .unwrap_or(0);
         if k.just_pressed(KeyCode::ArrowDown) {
-            i = (i + 1) % 4;
+            i = (i + 1) % RESPONSE.len();
         }
         if k.just_pressed(KeyCode::ArrowUp) {
-            i = (i + 3) % 4;
+            i = (i + RESPONSE.len() - 1) % RESPONSE.len();
         }
         menu.selected = Some(RESPONSE[i].0);
         let (value, max) = steps(RESPONSE[i].0, &s);
@@ -515,6 +557,12 @@ pub(super) fn interact(
         });
         menu.selected = Some(key);
         match key {
+            KeyCode::F9 | KeyCode::F11 => {
+                s.pedal_ranges[usize::from(key == KeyCode::F11)].release = value as u8
+            }
+            KeyCode::F10 | KeyCode::F12 => {
+                s.pedal_ranges[usize::from(key == KeyCode::F12)].full = 25 + value as u8
+            }
             KeyCode::KeyZ => s.dead_degrees = value as u16,
             KeyCode::KeyL => s.lock_degrees = LOCKS[value],
             _ => {
@@ -618,7 +666,14 @@ pub(super) fn layout(
     >,
 ) {
     scale.0 = if v.garage {
-        (w.height() / 770.).min(w.width() / 924.).clamp(0.42, 1.3)
+        let panel_height = if matches!(menu.page, Page::Response | Page::Wheel) {
+            860.
+        } else {
+            770.
+        };
+        (w.height() / panel_height)
+            .min(w.width() / 924.)
+            .clamp(0.42, 1.3)
     } else {
         1.
     };
@@ -672,7 +727,37 @@ pub(super) fn labels(
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
                 KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => set.value(*key),
+                KeyCode::KeyQ | KeyCode::KeyW => format!(
+                    "ABS {}",
+                    drive_settings::pedal_setting(&s, if *key == KeyCode::KeyQ { 1 } else { 2 }).0
+                ),
+                KeyCode::KeyE => s
+                    .opts
+                    .clutch_axis
+                    .map_or_else(|| "Unassigned".into(), |a| format!("ABS {a}")),
+                KeyCode::KeyI => if s.opts.clutch_axis.is_none() {
+                    "—"
+                } else if s.clutch_inverted {
+                    "On"
+                } else {
+                    "Off"
+                }
+                .into(),
+                KeyCode::F7 | KeyCode::F8 if s.wheel.is_some() => {
+                    let (axis, invert) =
+                        drive_settings::pedal_setting(&s, if *key == KeyCode::F7 { 1 } else { 2 });
+                    format!("{} · ABS {axis}", if invert { "On" } else { "Off" })
+                }
+                KeyCode::F7 | KeyCode::F8 => "Select wheel".into(),
                 KeyCode::F6 => "F6".into(),
+                KeyCode::F9 | KeyCode::F11 => format!(
+                    "{}%",
+                    s.pedal_ranges[usize::from(*key == KeyCode::F11)].release
+                ),
+                KeyCode::F10 | KeyCode::F12 => format!(
+                    "{}%",
+                    s.pedal_ranges[usize::from(*key == KeyCode::F12)].full
+                ),
                 KeyCode::KeyA => format!("{}%", s.damping[0]),
                 KeyCode::KeyB => format!("{}%", s.damping[1]),
                 KeyCode::KeyZ => format!("{}° each side", s.dead_degrees),
@@ -853,10 +938,17 @@ pub(super) fn meters(
                     })
                     / 2.
             )
+        } else if n == 3 && s.opts.clutch_axis.is_none() {
+            "—".into()
         } else {
             format!(
                 "{:.0}%",
-                [s.garage_sample.mapped.gas, s.garage_sample.mapped.brake][n - 1] * 100.
+                [
+                    s.garage_sample.mapped.gas,
+                    s.garage_sample.mapped.brake,
+                    s.garage_sample.mapped.clutch
+                ][n - 1]
+                    * 100.
             )
         };
         if t.0 != val {
@@ -869,6 +961,7 @@ pub(super) fn meters(
                 (s.garage_sample.mapped.steer + 1.) * 0.5,
                 s.garage_sample.mapped.gas,
                 s.garage_sample.mapped.brake,
+                s.garage_sample.mapped.clutch,
             ][fill.0];
             if fill.0 == 0 {
                 node.position_type = PositionType::Absolute;

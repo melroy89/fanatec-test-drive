@@ -129,6 +129,11 @@ pub struct WheelState {
     pub material: Option<Surface>,
     pub hub: [f64; 3],
     pub road_velocity: [f64; 3],
+    #[serde(default = "unloaded_radius")]
+    pub rolling_radius_visual: f64,
+}
+fn unloaded_radius() -> f64 {
+    R
 }
 impl Default for WheelState {
     fn default() -> Self {
@@ -150,6 +155,7 @@ impl Default for WheelState {
             material: None,
             hub: [0.; 3],
             road_velocity: [0.; 3],
+            rolling_radius_visual: R,
         }
     }
 }
@@ -292,6 +298,9 @@ pub fn clutch_impulse(engine: f64, wheel: f64, ratio: f64, capacity: f64, dt: f6
 pub fn brake_step(omega: f64, torque: f64, inertia: f64, dt: f64) -> f64 {
     omega - omega.signum() * (torque.abs() * dt / inertia).min(omega.abs())
 }
+fn spawn_height(track: Track, station: f64) -> f64 {
+    geometry::height(track, station, 0.) - ANCHORS[0][2] + WheelState::default().length + R
+}
 impl Simulator {
     pub fn track(&self) -> Track {
         self.track
@@ -356,7 +365,7 @@ impl Simulator {
             }
         }
         let lead_vehicle = config.lead_car.then(|| {
-            let p = geometry::vertex(track, 22., 0., 0.68);
+            let p = geometry::vertex(track, 22., 0., spawn_height(track, 22.));
             let pose = Pose::from_parts(
                 V::from(p).into(),
                 UnitQuaternion::from_axis_angle(
@@ -375,7 +384,7 @@ impl Simulator {
             }
         });
         let lead = lead_vehicle.as_ref().map(|v| v.body);
-        let p = geometry::vertex(track, 0., 0., 0.68);
+        let p = geometry::vertex(track, 0., 0., spawn_height(track, 0.));
         let pose = Pose::from_parts(
             V::from(p).into(),
             UnitQuaternion::from_axis_angle(
@@ -478,7 +487,7 @@ impl Simulator {
         self.recovery_station.is_some()
     }
     pub fn recover(&mut self, s: f64) {
-        let p = geometry::vertex(self.track, s, 0., 0.68);
+        let p = geometry::vertex(self.track, s, 0., spawn_height(self.track, s));
         let b = &mut self.bodies[self.chassis];
         b.set_position(
             Pose::from_parts(
@@ -591,6 +600,7 @@ impl Simulator {
             );
             w.contact = false;
             w.material = None;
+            w.rolling_radius_visual = R;
             let spring = (p.preload + p.spring * p.motion_ratio.powi(2) * (0.3 - w.length)
                 - if w.vertical_speed < 0. {
                     p.bump_damping * w.vertical_speed
@@ -617,6 +627,7 @@ impl Simulator {
                 let vx = relative.dot(&t);
                 let vy = relative.dot(&l);
                 let penetration = (w.length + R - h.distance).max(0.);
+                w.rolling_radius_visual = ((hub - h.p).dot(&h.n)).clamp(0., R);
                 tire_support = if penetration > 0. {
                     (220000. * penetration - 2200. * (relative.dot(&h.n) - w.vertical_speed))
                         .max(0.)
@@ -1240,6 +1251,26 @@ mod world_tests {
         }
     }
     #[test]
+    fn driving_through_a_slalom_cone_moves_it_downtrack() {
+        let mut sim = Simulator::new(Track::Proving, Config::default());
+        let cone = sim.cones[0];
+        let start = *sim.bodies[cone].translation();
+        let chassis = &mut sim.bodies[sim.chassis];
+        chassis.set_translation(V::new(start.x, 0.73, start.z - 5.), true);
+        chassis.set_linvel(V::z() * 8., true);
+        let mut car = Car::new(Track::Proving);
+        for _ in 0..120 {
+            sim.tick(
+                &mut car,
+                Input {
+                    clutch: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(sim.bodies[cone].translation().z > start.z + 0.5);
+    }
+    #[test]
     fn direct_and_glancing_rail_impacts_do_not_tunnel() {
         for tangent in [0., 10.] {
             let mut s = Simulator::new(Track::Proving, Config::default());
@@ -1559,6 +1590,30 @@ mod boundary_tests {
             "recovery lost its lap winding: {}",
             car.s
         );
+    }
+
+    #[test]
+    fn garage_tyres_meet_the_asphalt_before_and_after_settling() {
+        for track in [Track::Circuit, Track::Proving, Track::Handling] {
+            let mut sim = Simulator::new(track, Config::default());
+            let mut car = Car::new(track);
+            for tick in 0..=360 {
+                if tick == 0 || tick == 360 {
+                    let pose = sim.bodies[sim.chassis].position();
+                    for (anchor, wheel) in ANCHORS.iter().zip(sim.state.wheels) {
+                        let hub = tf::world_point(pose, V::from(*anchor) - V::z() * wheel.length);
+                        let surface = sim.contact(hub, -V::y(), R + 0.1).unwrap();
+                        assert_eq!(surface.collider, sim.road);
+                        let tread_y = hub.y - wheel.rolling_radius_visual;
+                        assert!(
+                            (tread_y - surface.p.y).abs() < 0.001,
+                            "tick {tick}: tread y={tread_y}"
+                        );
+                    }
+                }
+                sim.tick(&mut car, Input::default());
+            }
+        }
     }
 
     #[test]

@@ -11,6 +11,15 @@ pub const BANDS: [(f64, f64); 8] = [
     (5.5, 6.3),
     (6.3, 16.),
 ];
+/// Open lanes need asphalt behind station zero to support the starting grid's rear axle.
+pub fn road_stations(track: Track) -> std::ops::Range<i32> {
+    let grid_start = if track.open_lane() {
+        -(3. * STATIONS as f64 / LENGTH).ceil() as i32
+    } else {
+        0
+    };
+    grid_start..STATIONS as i32
+}
 pub fn height(t: Track, s: f64, x: f64) -> f64 {
     if x.abs() > 5.5 {
         0.035
@@ -55,13 +64,13 @@ impl RoadMesh {
                 .extend([[ids[0], ids[1], ids[2]], [ids[1], ids[3], ids[2]]]);
         };
         let step = LENGTH / STATIONS as f64;
-        for n in 0..STATIONS {
+        for n in road_stations(t) {
             let a = n as f64 * step;
             let b = (n + 1) as f64 * step;
             for (l, r) in BANDS {
                 quad(span(t, a, b, l, r));
                 // Close longitudinal lips as well as lateral kerb faces.
-                if n > 0 || !t.open_lane() {
+                if n > road_stations(t).start || !t.open_lane() {
                     let before = height(t, a - step * 0.5, (l + r) * 0.5);
                     let after = height(t, a + step * 0.5, (l + r) * 0.5);
                     if before != after {

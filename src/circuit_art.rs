@@ -146,7 +146,7 @@ pub fn course(
         ..default()
     });
     let step = LENGTH / geometry::STATIONS as f64;
-    for n in 0..geometry::STATIONS {
+    for n in geometry::road_stations(t) {
         let a = n as f64 * step;
         let b = (n + 1) as f64 * step;
         let mid = (a + b) * 0.5;

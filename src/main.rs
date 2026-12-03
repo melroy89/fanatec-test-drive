@@ -3,7 +3,6 @@ use drive_sim as sim;
 use drive_wheel::{calibrate, device, garage, usb};
 #[cfg(feature = "visual")]
 mod circuit_art;
-#[cfg(feature = "visual")]
 mod drive_settings;
 #[cfg(feature = "visual")]
 mod instruments;
@@ -140,9 +139,11 @@ struct Options {
     rpm_leds: bool,
     #[arg(long)]
     gear_display: bool,
-    #[arg(long, value_delimiter = ',', default_value = "0,1,2")]
+    /// Steering, accelerator and brake ABS codes (Profile 1 defaults to 0,2,5).
+    #[arg(long, value_delimiter = ',')]
     axes: Vec<u16>,
-    #[arg(long, value_delimiter = ',', default_value = "false,true,true")]
+    /// Invert steering, accelerator and brake (default: false,true,true).
+    #[arg(long, value_delimiter = ',')]
     invert: Vec<bool>,
     #[arg(long)]
     out: Option<PathBuf>,
@@ -274,6 +275,25 @@ impl TimingProgress {
         (after > start).then_some((start, after))
     }
 }
+#[derive(Clone, Copy, Serialize, Deserialize)]
+struct PedalRange {
+    release: u8,
+    full: u8,
+}
+impl Default for PedalRange {
+    fn default() -> Self {
+        Self {
+            release: 0,
+            full: 100,
+        }
+    }
+}
+impl PedalRange {
+    fn apply(self, travel: f64) -> f64 {
+        ((travel * 100. - f64::from(self.release)) / f64::from(self.full - self.release))
+            .clamp(0., 1.)
+    }
+}
 struct Session {
     driving: DrivingState,
     resume_armed: bool,
@@ -282,10 +302,14 @@ struct Session {
     ghost_simulation: Option<physics::Simulator>,
     damping: [u8; 2],
     dead_degrees: u16,
+    pedal_ranges: [PedalRange; 2],
     lock_degrees: u16,
     physical_degrees: u16,
     car: Car,
     opts: Options,
+    explicit_mapping: bool,
+    explicit_clutch: bool,
+    clutch_inverted: bool,
     tape: Tape,
     replay: Option<Vec<Input>>,
     ghost: Option<(Car, Vec<Input>)>,
@@ -357,6 +381,19 @@ impl Session {
             opts.gain = t.gain;
             opts.solo = t.solo;
             opts.scenario = t.scenario
+        }
+        let explicit_mapping = !opts.axes.is_empty() || !opts.invert.is_empty();
+        let explicit_clutch = opts.clutch_axis.is_some();
+        let clutch_inverted = !explicit_clutch;
+        if opts.axes.is_empty() {
+            opts.axes = match opts.profile {
+                1 => vec![0, 2, 5],
+                2 => vec![0, 1, 5],
+                _ => vec![0, 1, 2],
+            };
+        }
+        if opts.invert.is_empty() {
+            opts.invert = vec![false, true, true];
         }
         ensure!(
             opts.axes.len() == 3 && opts.invert.len() == 3,
@@ -519,10 +556,14 @@ impl Session {
             ghost_simulation,
             damping: [100; 2],
             dead_degrees: 0,
+            pedal_ranges: Default::default(),
             lock_degrees: 0,
             physical_degrees: 900,
             car,
             opts,
+            explicit_mapping,
+            explicit_clutch,
+            clutch_inverted,
             tape: Tape {
                 physics: config,
                 geometry_version: config.map(|_| physics::GEOMETRY_VERSION),
@@ -574,6 +615,7 @@ impl Session {
             captured_files: vec![],
             skipped: Default::default(),
         };
+        drive_settings::load(&mut session)?;
         if paused {
             session.pause()?;
         }
@@ -686,6 +728,8 @@ impl Session {
             keys
         };
         if self.wheel.is_some() {
+            i.gas = self.pedal_ranges[0].apply(i.gas);
+            i.brake = self.pedal_ranges[1].apply(i.brake);
             if self.dead_degrees != 0 || self.lock_degrees != 0 {
                 let lock = if self.lock_degrees == 0 {
                     self.physical_degrees
@@ -698,9 +742,9 @@ impl Session {
                 i.steer =
                     i.steer.signum() * ((degrees - dead) / (half - dead).max(1.)).clamp(0., 1.);
             }
-            for (axis, dest) in [
-                (self.opts.clutch_axis, &mut i.clutch),
-                (self.opts.handbrake_axis, &mut i.handbrake),
+            for (axis, inverted, dest) in [
+                (self.opts.clutch_axis, self.clutch_inverted, &mut i.clutch),
+                (self.opts.handbrake_axis, false, &mut i.handbrake),
             ] {
                 if let Some(code) = axis {
                     let (_, a) = self
@@ -712,8 +756,10 @@ impl Session {
                         .find(|(k, _)| k.0 == code)
                         .ok_or_else(|| anyhow::anyhow!("optional axis {code} missing"))?;
                     ensure!(a.maximum() > a.minimum(), "invalid optional axis range");
-                    *dest = ((a.value() - a.minimum()) as f64 / (a.maximum() - a.minimum()) as f64)
-                        .clamp(0., 1.);
+                    let value = ((f64::from(a.value()) - f64::from(a.minimum()))
+                        / (f64::from(a.maximum()) - f64::from(a.minimum())))
+                    .clamp(0., 1.);
+                    *dest = if inverted { 1. - value } else { value };
                 }
             }
         }

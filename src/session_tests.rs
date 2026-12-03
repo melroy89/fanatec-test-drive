@@ -167,3 +167,14 @@ fn recovery_across_finish_never_completes_the_open_lane() {
     assert!(session.sectors.is_empty());
     assert!(!session.done);
 }
+
+#[test]
+fn pedal_dead_zones_rescale_the_usable_pressure_range() {
+    let range = PedalRange {
+        release: 5,
+        full: 65,
+    };
+    for (travel, expected) in [(0., 0.), (0.05, 0.), (0.35, 0.5), (0.65, 1.), (1., 1.)] {
+        assert!((range.apply(travel) - expected).abs() < 1e-12);
+    }
+}

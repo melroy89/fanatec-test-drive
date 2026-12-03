@@ -1,20 +1,36 @@
 //! Garage selections for the next drive and per-wheel control profiles.
 use super::*;
+#[cfg(feature = "visual")]
 use std::process::Command;
 
+#[cfg(feature = "visual")]
 #[derive(Clone, PartialEq)]
 enum Controls {
     Keyboard,
     Wheel(PathBuf, bool),
 }
+#[cfg(feature = "visual")]
 pub struct Settings {
     track: Track,
     controls: Controls,
     pilot: bool,
     slot: u8,
 }
+#[derive(Serialize, Deserialize)]
+struct ClutchBinding {
+    axis: Option<u16>,
+    inverted: bool,
+}
 #[derive(Default, Serialize, Deserialize)]
 struct Bindings {
+    #[serde(default)]
+    pedal_axes: Option<[u16; 2]>,
+    #[serde(default)]
+    clutch: Option<ClutchBinding>,
+    #[serde(default)]
+    pedal_inversion: Option<[bool; 2]>,
+    #[serde(default)]
+    pedal_ranges: [PedalRange; 2],
     #[serde(default)]
     damping: Option<[u8; 2]>,
     #[serde(default)]
@@ -36,6 +52,7 @@ fn profile(device: &evdev::Device, slot: u8) -> Result<PathBuf> {
         id.product()
     )))
 }
+#[cfg(feature = "visual")]
 pub fn save(s: &Session) -> Result<()> {
     let device = &s
         .wheel
@@ -44,6 +61,13 @@ pub fn save(s: &Session) -> Result<()> {
         .0;
     let path = profile(device, s.opts.profile)?;
     let data = Bindings {
+        pedal_axes: Some([pedal_setting(s, 1).0, pedal_setting(s, 2).0]),
+        clutch: Some(ClutchBinding {
+            axis: s.opts.clutch_axis,
+            inverted: s.clutch_inverted,
+        }),
+        pedal_ranges: s.pedal_ranges,
+        pedal_inversion: Some([s.opts.invert[1], s.opts.invert[2]]),
         damping: Some(s.damping),
         dead_degrees: s.dead_degrees,
         lock_degrees: s.lock_degrees,
@@ -70,11 +94,16 @@ pub fn load(s: &mut Session) -> Result<()> {
         s.physical_degrees = range;
     }
     let path = profile(&w.0, s.opts.profile)?;
-    let bytes = match fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        result => result?,
+    let data: Bindings = match fs::read(path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Bindings::default(),
+        Err(e) => return Err(e.into()),
     };
-    let data: Bindings = serde_json::from_slice(&bytes)?;
+    if !s.explicit_mapping
+        && let Some(axes) = data.pedal_axes
+    {
+        s.opts.axes[1..3].copy_from_slice(&axes);
+    }
     ensure!(
         data.dead_degrees <= 20
             && (data.lock_degrees == 0 || (90..=2520).contains(&data.lock_degrees)),
@@ -87,15 +116,52 @@ pub fn load(s: &mut Session) -> Result<()> {
         s.damping = v;
         s.tape.damping_changes.insert(0, v);
     }
+    ensure!(
+        data.pedal_ranges
+            .iter()
+            .all(|p| p.release <= 20 && (25..=100).contains(&p.full)),
+        "invalid pedal range"
+    );
+    s.pedal_ranges = data.pedal_ranges;
     s.dead_degrees = data.dead_degrees;
     s.lock_degrees = data.lock_degrees;
+    if !s.explicit_mapping
+        && let Some(inverted) = data.pedal_inversion
+    {
+        s.opts.invert[1..3].copy_from_slice(&inverted);
+    }
     if let Some(cal) = data.calibration {
         cal.validate()?;
-        if s.calibration.is_none()
-            && s.opts.axes == [0, 1, 2]
-            && s.opts.invert == [false, true, true]
-        {
+        if s.calibration.is_none() && !s.explicit_mapping {
             s.calibration = Some(cal);
+        }
+    }
+    let used = s
+        .calibration
+        .as_ref()
+        .map_or(s.opts.axes.as_slice(), |c| c.axes.as_slice());
+    let free = |code| !used.contains(&code) && s.opts.handbrake_axis != Some(code);
+    if s.explicit_clutch {
+        if let Some(axis) = s.opts.clutch_axis {
+            ensure!(free(axis), "Clutch axis ABS {axis} is already assigned");
+        }
+    } else {
+        let candidate = match data.clutch {
+            Some(clutch) => {
+                s.clutch_inverted = clutch.inverted;
+                clutch.axis
+            }
+            None if s.opts.profile == 2 && !s.explicit_mapping && s.calibration.is_none() => {
+                Some(2)
+            }
+            None => None,
+        };
+        if let Some(axis) = candidate.filter(|axis| free(*axis))
+            && w.0
+                .get_absinfo()?
+                .any(|(code, info)| code.0 == axis && info.maximum() > info.minimum())
+        {
+            s.opts.clutch_axis = Some(axis);
         }
     }
     ensure!(
@@ -107,6 +173,89 @@ pub fn load(s: &mut Session) -> Result<()> {
     }
     Ok(())
 }
+#[cfg(feature = "visual")]
+pub fn pedal_setting(s: &Session, pedal: usize) -> (u16, bool) {
+    s.calibration
+        .as_ref()
+        .map_or((s.opts.axes[pedal], s.opts.invert[pedal]), |c| {
+            (c.axes[pedal], c.inverted[pedal])
+        })
+}
+
+#[cfg(feature = "visual")]
+pub fn cycle_axis(s: &mut Session, pedal: usize) -> Result<()> {
+    let axes: [u16; 3] = s
+        .calibration
+        .as_ref()
+        .map_or_else(|| s.opts.axes[..].try_into().unwrap(), |c| c.axes);
+    let current = if pedal == 3 {
+        s.opts.clutch_axis
+    } else {
+        Some(axes[pedal])
+    };
+    let mut choices = Vec::new();
+    if pedal == 3 {
+        choices.push(None);
+    }
+    for &(code, low, high, _) in &s.garage_sample.axes {
+        if low < high
+            && !axes
+                .iter()
+                .enumerate()
+                .any(|(i, a)| i != pedal && *a == code)
+            && (pedal == 3 || Some(code) != s.opts.clutch_axis)
+            && Some(code) != s.opts.handbrake_axis
+        {
+            choices.push(Some(code));
+        }
+    }
+    ensure!(!choices.is_empty(), "No available pedal axes");
+    let next = choices
+        .iter()
+        .position(|a| *a == current)
+        .map_or(0, |i| (i + 1) % choices.len());
+    let selected = choices[next];
+    let previous = (
+        s.opts.axes.clone(),
+        s.calibration.clone(),
+        s.opts.clutch_axis,
+    );
+    if pedal == 3 {
+        s.opts.clutch_axis = selected;
+    } else if let Some(code) = selected {
+        s.opts.axes[pedal] = code;
+        if let Some(c) = &mut s.calibration {
+            let &(_, low, high, _) = s.garage_sample.axes.iter().find(|a| a.0 == code).unwrap();
+            c.axes[pedal] = code;
+            c.low[pedal] = low;
+            c.high[pedal] = high;
+        }
+    }
+    if let Err(e) = save(s) {
+        (s.opts.axes, s.calibration, s.opts.clutch_axis) = previous;
+        return Err(e);
+    }
+    Ok(())
+}
+#[cfg(feature = "visual")]
+pub fn toggle_pedal(s: &mut Session, pedal: usize) -> Result<()> {
+    let inverted = if let Some(c) = &mut s.calibration {
+        &mut c.inverted[pedal]
+    } else {
+        &mut s.opts.invert[pedal]
+    };
+    *inverted = !*inverted;
+    if let Err(e) = save(s) {
+        if let Some(c) = &mut s.calibration {
+            c.inverted[pedal] = !c.inverted[pedal];
+        } else {
+            s.opts.invert[pedal] = !s.opts.invert[pedal];
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+#[cfg(feature = "visual")]
 pub fn recording_directory() -> Result<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
@@ -121,6 +270,7 @@ pub fn recording_directory() -> Result<PathBuf> {
     fs::create_dir(&dir)?;
     Ok(dir)
 }
+#[cfg(feature = "visual")]
 impl Settings {
     pub fn new(s: &Session) -> Self {
         Self {
@@ -191,7 +341,11 @@ impl Settings {
                 ),
             },
             KeyCode::F4 => if self.pilot { "Autopilot" } else { "Manual" }.into(),
-            _ => format!("Profile {}", self.slot),
+            _ => match self.slot {
+                1 => "Profile 1 · Two pedals".into(),
+                2 => "Profile 2 · Three pedals".into(),
+                _ => "Profile 3".into(),
+            },
         }
     }
     pub fn command(&self, s: &Session) -> Result<Command> {
@@ -222,13 +376,8 @@ impl Settings {
         if s.opts.lead_car {
             cmd.arg("--lead-car");
         }
-        for (flag, value) in [
-            ("--clutch-axis", s.opts.clutch_axis),
-            ("--handbrake-axis", s.opts.handbrake_axis),
-        ] {
-            if let Some(value) = value {
-                cmd.arg(flag).arg(value.to_string());
-            }
+        if let Some(axis) = s.opts.handbrake_axis {
+            cmd.arg("--handbrake-axis").arg(axis.to_string());
         }
         if self.pilot {
             cmd.arg("--pilot");
@@ -247,8 +396,15 @@ impl Settings {
             let same = s.opts.wheel.as_ref().and_then(|p| p.canonicalize().ok())
                 == Some(path.canonicalize()?);
             if same && self.slot == s.opts.profile {
+                if s.explicit_clutch
+                    && let Some(axis) = s.opts.clutch_axis
+                {
+                    cmd.arg("--clutch-axis").arg(axis.to_string());
+                }
                 // A learned profile supplies ranges and inversions on the next launch.
-                if s.calibration.is_none() || !profile(&dev, self.slot)?.exists() {
+                if (s.explicit_mapping || s.opts.calibration.is_some())
+                    && (s.calibration.is_none() || !profile(&dev, self.slot)?.exists())
+                {
                     if let Some(p) = &s.opts.calibration {
                         cmd.arg("--calibration").arg(p);
                     }

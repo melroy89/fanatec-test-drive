@@ -51,8 +51,7 @@ fn inventory(s: &Session) -> String {
         })
         .unwrap_or_else(|| "Wheel inventory unavailable".into())
 }
-pub fn run(mut s: Session) -> anyhow::Result<()> {
-    drive_settings::load(&mut s)?;
+pub fn run(s: Session) -> anyhow::Result<()> {
     let next = std::rc::Rc::new(std::cell::RefCell::new(None::<std::process::Command>));
     let root = std::env::current_exe()?.parent().unwrap().join("assets");
     let root = if root.is_dir() {
@@ -181,8 +180,8 @@ fn setup(
         for col in 0..20 {
             if (row + col) % 2 == 0 {
                 block(
-                    pos(t, row as f64 * 0.45, col as f64 * 0.52 - 5., 0.07),
-                    Vec3::new(0.52, 0.02, 0.45),
+                    pos(t, row as f64 * 0.45, col as f64 * 0.52 - 5., 0.0505),
+                    Vec3::new(0.52, 0.001, 0.45),
                     a,
                     &white,
                 )
@@ -424,6 +423,25 @@ fn tag_wheels(
         });
     }
 }
+// concept.glb wheel centres, measured in BodyUnderside's authored coordinates.
+const MODEL_AXLE_SCALE: f32 = 2.6 / (1.485 + 1.314);
+const MODEL_SCALE: Vec3 = Vec3::new(1.56 / 1.96, MODEL_AXLE_SCALE, MODEL_AXLE_SCALE);
+const MODEL_FORWARD_OFFSET: f32 = (1.485 - 1.314) * 0.5 * MODEL_AXLE_SCALE;
+const MODEL_DROP: f32 = 0.05 + 0.3 + 0.38376 * MODEL_AXLE_SCALE;
+
+fn model_origin(com: Vec3, chassis: Quat) -> Vec3 {
+    com + chassis * Vec3::new(0., -MODEL_DROP, MODEL_FORWARD_OFFSET)
+}
+
+fn model_hub(corner: usize, length: f64) -> Vec3 {
+    let [forward, left, height] = physics::ANCHORS[corner];
+    Vec3::new(
+        left as f32 / MODEL_SCALE.x,
+        -(forward as f32 + MODEL_FORWARD_OFFSET) / MODEL_AXLE_SCALE,
+        (MODEL_DROP + (height - length) as f32) / MODEL_AXLE_SCALE,
+    )
+}
+
 fn animate_wheels(
     s: NonSend<Session>,
     time: Res<Time<Fixed>>,
@@ -451,15 +469,18 @@ fn animate_wheels(
                 tr.rotation = Quat::from_rotation_z(
                     (previous.steer + (w.steer - previous.steer) * alpha) as f32,
                 ) * part.rest.rotation;
-                let [forward, left, height] = physics::ANCHORS[part.corner];
                 let length = previous.length + (w.length - previous.length) * alpha;
-                // BodyUnderside's authored basis is +X left, -Y forward, +Z up.
-                tr.translation = Vec3::new(
-                    left as f32,
-                    -forward as f32,
-                    (0.629 + height - length) as f32,
-                );
-                tr.scale = part.rest.scale * (physics::R as f32 / 0.385);
+                tr.translation = model_hub(part.corner, length);
+                // Match the loaded tread radius without narrowing the tyre as load rises.
+                let radius = previous.rolling_radius_visual
+                    + (w.rolling_radius_visual - previous.rolling_radius_visual) * alpha;
+                let radial = radius as f32 / (0.384 * MODEL_AXLE_SCALE);
+                tr.scale = part.rest.scale
+                    * Vec3::new(
+                        physics::R as f32 / (0.384 * MODEL_AXLE_SCALE),
+                        radial,
+                        radial,
+                    );
             }
         } else if part.rolling {
             let metres = s.previous.metres + (s.car.metres - s.previous.metres) * alpha;
@@ -607,6 +628,29 @@ fn controls(
         v.binding = None;
     }
     if v.garage && s.wheel.is_some() && s.replay.is_none() && !s.pilot {
+        if menu.page == garage_menu::Page::Wheel && v.wizard.is_none() && v.binding.is_none() {
+            for (key, pedal) in [(KeyCode::KeyQ, 1), (KeyCode::KeyW, 2), (KeyCode::KeyE, 3)] {
+                if pressed(key) {
+                    v.setup_message = drive_settings::cycle_axis(&mut s, pedal)
+                        .map(|_| format!("Saved to Profile {}", s.opts.profile))
+                        .unwrap_or_else(|e| e.to_string());
+                }
+            }
+            if pressed(KeyCode::KeyI) && s.opts.clutch_axis.is_some() {
+                s.clutch_inverted = !s.clutch_inverted;
+                if let Err(e) = drive_settings::save(&s) {
+                    s.clutch_inverted = !s.clutch_inverted;
+                    v.setup_message = e.to_string();
+                }
+            }
+            for (key, pedal) in [(KeyCode::F7, 1), (KeyCode::F8, 2)] {
+                if pressed(key) {
+                    v.setup_message = drive_settings::toggle_pedal(&mut s, pedal)
+                        .map(|_| format!("Saved to Profile {}", s.opts.profile))
+                        .unwrap_or_else(|e| format!("Profile could not be saved: {e}"));
+                }
+            }
+        }
         if pressed(KeyCode::KeyK) || pressed(KeyCode::KeyP) {
             v.focus_disarmed = false;
             if let Err(e) = s.disarm() {
@@ -632,6 +676,12 @@ fn controls(
             if let Some(wizard) = &mut v.wizard {
                 match wizard.sample(device) {
                     Ok(Some(cal)) => {
+                        if s.opts
+                            .clutch_axis
+                            .is_some_and(|axis| cal.axes.contains(&axis))
+                        {
+                            s.opts.clutch_axis = None;
+                        }
                         s.calibration = Some(cal);
                         v.wizard = None;
                         v.setup_message = drive_settings::save(&s)
@@ -881,8 +931,13 @@ fn draw_objects(
         let quat =
             |q: [f64; 4]| Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
         let q = quat(prev.orientation).slerp(quat(now.orientation), alpha);
-        tr.translation = vec(prev.position).lerp(vec(now.position), alpha)
-            - q * Vec3::Y * if object.1 { 0.629 } else { 0.25 };
+        let centre = vec(prev.position).lerp(vec(now.position), alpha);
+        tr.translation = if object.1 {
+            tr.scale = MODEL_SCALE;
+            model_origin(centre, q)
+        } else {
+            centre - q * Vec3::Y * 0.25
+        };
         tr.rotation = if object.1 {
             q * Quat::from_rotation_y(std::f32::consts::PI)
         } else {
@@ -898,7 +953,8 @@ fn car_pose(car: &Car) -> (Vec3, Quat) {
             d.position[0] as f32,
             d.position[1] as f32,
             d.position[2] as f32,
-        ) - q * Vec3::Y * 0.629;
+        );
+        let p = model_origin(p, q);
         // The visual asset faces +Z. This correction belongs only at its scene root.
         (p, q * Quat::from_rotation_y(std::f32::consts::PI))
     } else {
@@ -952,13 +1008,21 @@ fn draw(
         if vehicle.is_some() {
             tr.translation = p;
             tr.rotation = rotation;
-            tr.scale = Vec3::ONE
+            tr.scale = if car.dynamics.is_some() {
+                MODEL_SCALE
+            } else {
+                Vec3::ONE
+            };
         } else if ghost.is_some() {
             if let Some((g, _)) = &s.ghost {
                 let (gp, gq) = car_pose(g);
                 tr.translation = gp;
                 // Fade the silhouette out as the two cars coincide.
-                tr.scale = Vec3::splat(((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.));
+                tr.scale = if g.dynamics.is_some() {
+                    MODEL_SCALE
+                } else {
+                    Vec3::ONE
+                } * ((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.);
                 tr.rotation = gq
             }
         } else if camera.is_some() {
@@ -1077,6 +1141,20 @@ fn draw(
 #[cfg(test)]
 mod driving_view_tests {
     use super::*;
+    #[test]
+    fn resting_hubs_fit_the_four_authored_wheel_arches() {
+        for (i, (x, y)) in [
+            (0.9755, -1.4857),
+            (-0.9767, -1.4840),
+            (0.9825, 1.3141),
+            (-0.9817, 1.3141),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(model_hub(i, 0.3).distance(Vec3::new(x, y, 0.38376)) < 0.006);
+        }
+    }
     #[test]
     fn positive_lateral_offset_is_on_the_drivers_right() {
         for track in [
