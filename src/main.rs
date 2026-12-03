@@ -4,6 +4,8 @@ use drive_wheel::{calibrate, device, garage, usb};
 #[cfg(feature = "visual")]
 mod circuit_art;
 #[cfg(feature = "visual")]
+mod drive_settings;
+#[cfg(feature = "visual")]
 mod instruments;
 #[cfg(feature = "visual")]
 mod visual;
@@ -90,6 +92,9 @@ struct Options {
     scenario: Scenario,
     #[arg(long)]
     headless: bool,
+    /// Open the graphical garage when the game starts.
+    #[arg(long, conflicts_with = "headless")]
+    garage: bool,
     #[arg(long)]
     pilot: bool,
     #[arg(long)]
@@ -106,6 +111,9 @@ struct Options {
     wheel: Option<PathBuf>,
     #[arg(long)]
     calibration: Option<PathBuf>,
+    /// Per-wheel garage binding profile.
+    #[arg(long, default_value_t=1, value_parser=clap::value_parser!(u8).range(1..=3))]
+    profile: u8,
     #[arg(long, value_delimiter = ',')]
     paddles: Vec<u16>,
     #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u8).range(0..=100))]

@@ -1,3 +1,4 @@
+mod garage_menu;
 use super::instruments::Instruments;
 use super::*;
 use bevy::prelude::*;
@@ -18,6 +19,7 @@ struct Bar(usize);
 struct FrameStats(Vec<f32>);
 #[derive(Resource, Default)]
 pub(super) struct View {
+    settings: Option<drive_settings::Settings>,
     bonnet: bool,
     focus_disarmed: bool,
     pub(super) engineering: bool,
@@ -25,10 +27,30 @@ pub(super) struct View {
     inventory: String,
     wizard: Option<calibrate::Wizard>,
     binding: Option<Vec<u16>>,
+    binding_baseline: Vec<u16>,
     setup_message: String,
     logging_message: String,
 }
-pub fn run(s: Session) -> anyhow::Result<()> {
+fn inventory(s: &Session) -> String {
+    s.opts
+        .wheel
+        .as_deref()
+        .and_then(|p| garage::root(p).ok())
+        .map(|p| {
+            let data = serde_json::to_value(garage::snapshot(&p)).unwrap_or_default();
+            format!(
+                "Base {}    Firmware {}    Rim {}    Wheelbase FF {}",
+                data["attributes"]["wheel_type"],
+                data["attributes"]["fw_version"],
+                data["attributes"]["rim_id"],
+                data["tuning"]["FF"]
+            )
+        })
+        .unwrap_or_else(|| "Wheel inventory unavailable".into())
+}
+pub fn run(mut s: Session) -> anyhow::Result<()> {
+    drive_settings::load(&mut s)?;
+    let next = std::rc::Rc::new(std::cell::RefCell::new(None::<std::process::Command>));
     let root = std::env::current_exe()?.parent().unwrap().join("assets");
     let root = if root.is_dir() {
         root
@@ -37,11 +59,18 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     };
     let outcome = std::rc::Rc::new(std::cell::RefCell::new(None::<String>));
     let mut app = App::new();
+    app.insert_non_send(next.clone());
     app.insert_non_send(outcome.clone());
     app.insert_resource(Instruments::new(&s));
+    app.insert_resource(View {
+        garage: s.opts.garage,
+        inventory: inventory(&s),
+        settings: Some(drive_settings::Settings::new(&s)),
+        ..default()
+    });
     app.insert_non_send(s)
-        .init_resource::<View>()
         .init_resource::<FrameStats>()
+        .init_resource::<garage_menu::Menu>()
         .insert_resource(Time::<Fixed>::from_hz(HZ as f64))
         .insert_resource(ClearColor(Color::srgb(0.55, 0.73, 0.82)))
         .add_plugins(
@@ -59,11 +88,29 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                     ..default()
                 }),
         )
-        .add_systems(Startup, (setup, instruments::setup, instruments::setup_map))
+        .add_systems(
+            Startup,
+            (
+                setup,
+                instruments::setup,
+                instruments::setup_map,
+                garage_menu::setup,
+            ),
+        )
         .add_systems(FixedUpdate, drive)
         .add_systems(
             Update,
-            (controls, draw, circuit_art::face_trees, instruments::graph).chain(),
+            (
+                garage_menu::interact,
+                controls,
+                draw,
+                garage_menu::layout,
+                garage_menu::labels,
+                garage_menu::meters,
+                circuit_art::face_trees,
+                instruments::graph,
+            )
+                .chain(),
         )
         .add_systems(
             Update,
@@ -80,6 +127,10 @@ pub fn run(s: Session) -> anyhow::Result<()> {
         anyhow::bail!("{e}")
     }
     ensure!(status.is_success(), "game session failed");
+    if let Some(mut cmd) = next.borrow_mut().take() {
+        use std::os::unix::process::CommandExt;
+        return Err(cmd.exec().into());
+    }
     Ok(())
 }
 pub(super) fn pos(t: Track, s: f64, x: f64, y: f32) -> Vec3 {
@@ -403,11 +454,14 @@ fn controls(
     mut v: ResMut<View>,
     mut instruments: ResMut<Instruments>,
     k: Res<ButtonInput<KeyCode>>,
+    menu: Res<garage_menu::Menu>,
+    next: NonSend<std::rc::Rc<std::cell::RefCell<Option<std::process::Command>>>>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    let pressed = |key| k.just_pressed(key) || menu.clicked == Some(key);
     if player_finished_lane(&s) {
-        if k.just_pressed(KeyCode::Escape) || k.just_pressed(KeyCode::Enter) {
+        if pressed(KeyCode::Escape) || pressed(KeyCode::Enter) {
             exit.write(AppExit::Success);
         }
         return;
@@ -415,32 +469,44 @@ fn controls(
     if v.focus_disarmed
         && !s.done
         && !v.garage
-        && k.just_pressed(KeyCode::Enter)
+        && pressed(KeyCode::Enter)
         && window.single().is_ok_and(|w| w.focused)
     {
         s.last_send = None;
         s.armed = true;
         v.focus_disarmed = false;
     }
-    if k.just_pressed(KeyCode::KeyG) {
+    if pressed(KeyCode::KeyG) {
         v.garage = !v.garage;
         if v.garage {
-            v.inventory = s
-                .opts
-                .wheel
-                .as_deref()
-                .and_then(|p| garage::root(p).ok())
-                .map(|p| {
-                    let data = serde_json::to_value(garage::snapshot(&p)).unwrap_or_default();
-                    format!(
-                        "Base {}    Firmware {}    Rim {}    Wheelbase FF {}",
-                        data["attributes"]["wheel_type"],
-                        data["attributes"]["fw_version"],
-                        data["attributes"]["rim_id"],
-                        data["tuning"]["FF"]
-                    )
-                })
-                .unwrap_or_else(|| "Wheel inventory unavailable".into());
+            v.settings = Some(drive_settings::Settings::new(&s));
+            v.inventory = inventory(&s);
+        }
+    }
+    if v.garage && v.wizard.is_none() && v.binding.is_none() {
+        if let Some(settings) = &mut v.settings {
+            if pressed(KeyCode::F2) {
+                settings.course();
+            }
+            if pressed(KeyCode::F3) {
+                settings.controls();
+            }
+            if pressed(KeyCode::F4) {
+                settings.mode();
+            }
+            if pressed(KeyCode::F5) {
+                settings.slot();
+            }
+            if pressed(KeyCode::F6) {
+                match settings.command(&s) {
+                    Ok(cmd) => {
+                        *next.borrow_mut() = Some(cmd);
+                        exit.write(AppExit::Success);
+                        return;
+                    }
+                    Err(e) => v.logging_message = e.to_string(),
+                }
+            }
         }
     }
     if !v.garage {
@@ -448,26 +514,42 @@ fn controls(
         v.binding = None;
     }
     if v.garage && s.wheel.is_some() && s.replay.is_none() && !s.pilot {
-        if k.just_pressed(KeyCode::KeyK) || k.just_pressed(KeyCode::KeyP) {
+        if pressed(KeyCode::KeyK) || pressed(KeyCode::KeyP) {
             v.focus_disarmed = false;
             if let Err(e) = s.disarm() {
                 s.detail = e.to_string();
                 s.done = true;
             }
-            v.wizard = k
-                .just_pressed(KeyCode::KeyK)
-                .then(calibrate::Wizard::default);
-            v.binding = k.just_pressed(KeyCode::KeyP).then(Vec::new);
+            v.wizard = pressed(KeyCode::KeyK).then(calibrate::Wizard::default);
+            v.binding = pressed(KeyCode::KeyP).then(Vec::new);
+            if v.binding.is_some() {
+                match s.wheel.as_ref().unwrap().0.get_key_state() {
+                    Ok(held) => v.binding_baseline = held.iter().map(|k| k.0).collect(),
+                    Err(e) => {
+                        v.binding = None;
+                        v.setup_message = e.to_string();
+                        return;
+                    }
+                }
+            }
             v.setup_message.clear();
         }
-        if k.just_pressed(KeyCode::Enter) {
+        if pressed(KeyCode::Enter) {
             let device = &s.wheel.as_ref().unwrap().0;
             if let Some(wizard) = &mut v.wizard {
                 match wizard.sample(device) {
                     Ok(Some(cal)) => {
                         s.calibration = Some(cal);
                         v.wizard = None;
-                        v.setup_message = "Calibration applied for this session".into();
+                        v.setup_message = drive_settings::save(&s)
+                            .map(|_| {
+                                format!(
+                                    "Saved profile {}: axes {:?}",
+                                    s.opts.profile,
+                                    s.calibration.as_ref().unwrap().axes
+                                )
+                            })
+                            .unwrap_or_else(|e| format!("Applied; saving failed: {e}"));
                     }
                     Ok(None) => {}
                     Err(e) => {
@@ -475,17 +557,24 @@ fn controls(
                         v.setup_message = e.to_string();
                     }
                 }
-            } else if let Some(binding) = &mut v.binding {
+            } else if v.binding.is_some() {
                 match device.get_key_state() {
                     Ok(state) => {
-                        let keys: Vec<_> = state.iter().map(|k| k.0).collect();
+                        let keys: Vec<_> = state
+                            .iter()
+                            .map(|k| k.0)
+                            .filter(|k| !v.binding_baseline.contains(k))
+                            .collect();
+                        let binding = v.binding.as_mut().unwrap();
                         if keys.len() == 1 && !binding.contains(&keys[0]) {
                             binding.push(keys[0]);
                             if binding.len() == 2 {
                                 s.opts.paddles = std::mem::take(binding);
                                 s.paddle_down = [false, true];
                                 v.binding = None;
-                                v.setup_message = "Paddles bound for this session".into();
+                                v.setup_message = drive_settings::save(&s)
+                                    .map(|_| format!("Saved paddles {:?}", s.opts.paddles))
+                                    .unwrap_or_else(|e| format!("Applied; saving failed: {e}"));
                             }
                         } else {
                             v.setup_message = "Hold exactly one distinct paddle".into();
@@ -501,15 +590,15 @@ fn controls(
     }
     if s.replay.is_none() {
         let mut changed = false;
-        if k.just_pressed(KeyCode::BracketLeft) {
+        if pressed(KeyCode::BracketLeft) {
             s.opts.gain = s.opts.gain.saturating_sub(10);
             changed = true
         }
-        if k.just_pressed(KeyCode::BracketRight) {
+        if pressed(KeyCode::BracketRight) {
             s.opts.gain = (s.opts.gain + 10).min(100);
             changed = true;
         }
-        if k.just_pressed(KeyCode::KeyF) {
+        if pressed(KeyCode::KeyF) {
             let kinds = [None, Some(1), Some(4), Some(8), Some(9), Some(10), Some(11)];
             let n = kinds.iter().position(|v| *v == s.opts.solo).unwrap_or(0);
             s.opts.solo = kinds[(n + 1) % kinds.len()];
@@ -522,11 +611,20 @@ fn controls(
         }
     }
     if v.engineering && !v.garage {
-        if k.just_pressed(KeyCode::KeyD) {
+        if pressed(KeyCode::KeyD) {
             instruments.by_distance = !instruments.by_distance;
         }
-        if k.just_pressed(KeyCode::KeyH) {
+        if pressed(KeyCode::KeyH) {
             instruments.channel = (instruments.channel + 1) % 8;
+        }
+    }
+    if v.garage && s.opts.out.is_none() && (pressed(KeyCode::KeyT) || pressed(KeyCode::KeyU)) {
+        match drive_settings::recording_directory() {
+            Ok(dir) => s.opts.out = Some(dir),
+            Err(e) => {
+                v.logging_message = e.to_string();
+                return;
+            }
         }
     }
     if v.garage {
@@ -541,7 +639,7 @@ fn controls(
             KeyCode::Digit8,
         ];
         for (key, ch) in keys.into_iter().zip(report::CHANNELS) {
-            if k.just_pressed(key) {
+            if pressed(key) {
                 let mut selected = s
                     .opts
                     .channels
@@ -559,14 +657,14 @@ fn controls(
                 };
             }
         }
-        if k.just_pressed(KeyCode::KeyU) {
+        if pressed(KeyCode::KeyU) {
             v.logging_message = s
                 .toggle_capture()
                 .unwrap_or_else(|e| format!("Capture: {e}"));
         }
     }
     if v.garage
-        && k.just_pressed(KeyCode::KeyT)
+        && pressed(KeyCode::KeyT)
         && let Some(dir) = &s.opts.out
     {
         if s.stream.is_none() {
@@ -579,19 +677,19 @@ fn controls(
                     s.stream = Some(f);
                     s.opts.telemetry = true;
                 }
-                Err(e) => v.inventory = format!("Could not start logging: {e}"),
+                Err(e) => v.logging_message = format!("Could not start logging: {e}"),
             }
         } else {
             s.opts.telemetry = !s.opts.telemetry;
         }
     }
-    if k.just_pressed(KeyCode::Tab) {
+    if !v.garage && pressed(KeyCode::Tab) {
         v.engineering = !v.engineering
     }
-    if k.just_pressed(KeyCode::KeyC) {
+    if pressed(KeyCode::KeyC) {
         v.bonnet = !v.bonnet
     }
-    if k.just_pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
+    if pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
         v.focus_disarmed = false;
         if let Err(e) = s.disarm() {
             s.detail = e.to_string();
@@ -613,14 +711,14 @@ fn controls(
             }
         }
     }
-    if k.just_pressed(KeyCode::Space) {
+    if pressed(KeyCode::Space) {
         v.focus_disarmed = false;
         if let Err(e) = s.disarm() {
             s.detail = e.to_string();
             s.done = true
         }
     }
-    if k.just_pressed(KeyCode::Escape) || s.done {
+    if pressed(KeyCode::Escape) || s.done {
         exit.write(AppExit::Success);
     }
 }
@@ -703,6 +801,13 @@ fn draw(
                 tr.rotation = Quat::from_rotation_y(-((direction(g.track, g.s) + g.yaw) as f32))
             }
         } else if camera.is_some() {
+            if v.garage {
+                let side = f.cross(Vec3::Y);
+                let eye = p + f * 4.7 + side * 4.2 + Vec3::Y * 1.65;
+                *tr = Transform::from_translation(eye)
+                    .looking_at(p + side * 1.6 + Vec3::Y * 0.72, Vec3::Y);
+                continue;
+            }
             let eye = if v.bonnet {
                 p + f * 0.53 + Vec3::Y * 1.25
             } else {
@@ -724,65 +829,6 @@ fn draw(
             return;
         }
         if v.garage {
-            h.0 = format!(
-                "Garage     G to return\n{}\nWheel input    {}\nForce output    {:?}  |  {}\nGame gain    {}%  [ / ] to adjust\nSolo effect    {:?}   F to cycle\n{}\nR restarts an unlogged drive. Space stops hardware output.",
-                v.inventory,
-                s.opts
-                    .wheel
-                    .as_ref()
-                    .map_or_else(|| "keyboard".into(), |p| p.display().to_string()),
-                s.opts.backend,
-                if s.armed { "armed" } else { "off" },
-                s.opts.gain,
-                s.opts.solo,
-                if s.opts.telemetry {
-                    "Telemetry recording    T to pause"
-                } else {
-                    if s.opts.out.is_some() {
-                        "Telemetry paused    T to record"
-                    } else {
-                        "Telemetry off    launch with --out to enable recording"
-                    }
-                }
-            );
-            let signals = report::CHANNELS
-                .iter()
-                .enumerate()
-                .map(|(i, ch)| {
-                    format!(
-                        "{} {} {}",
-                        i + 1,
-                        if s.opts.channels.as_ref().is_none_or(|v| v.contains(ch)) {
-                            "✓"
-                        } else {
-                            "–"
-                        },
-                        ch.key()
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("   ");
-            h.0 += &format!(
-                "\nLog channels    {signals}\nU    USB capture {}    {}",
-                if s.capture.is_some() { "ON" } else { "OFF" },
-                v.logging_message
-            );
-            if s.wheel.is_some() && s.replay.is_none() && !s.pilot {
-                h.0 += "\nK calibrate axes    P bind paddles (disarms output)";
-                if let Some(wizard) = &v.wizard {
-                    h.0 += &format!("\n{} and press Enter", wizard.prompt());
-                }
-                if let Some(binding) = &v.binding {
-                    h.0 += if binding.is_empty() {
-                        "\nHold downshift and press Enter"
-                    } else {
-                        "\nHold upshift and press Enter"
-                    };
-                }
-                if !v.setup_message.is_empty() {
-                    h.0 += &format!("\n{}", v.setup_message);
-                }
-            }
             return;
         }
         h.0 = format!(
@@ -813,7 +859,7 @@ fn draw(
             } else if s.pilot {
                 "Autopilot"
             } else {
-                "Driving"
+                "Driving    G  Garage"
             }
         );
         h.0 += &format!("\nNext   {}    ", car.track.next_segment(car.s));
