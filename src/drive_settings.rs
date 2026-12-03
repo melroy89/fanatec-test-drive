@@ -443,6 +443,26 @@ impl Settings {
             "--profile",
             &self.slot.to_string(),
         ]);
+        cmd.arg("--ffb-revision")
+            .arg(s.opts.ffb_revision.to_string());
+        cmd.arg("--condition-mode").arg(
+            s.opts
+                .condition_mode
+                .to_possible_value()
+                .unwrap()
+                .get_name(),
+        );
+        if s.opts.gentler_throttle {
+            cmd.arg("--gentler-throttle");
+        }
+        if s.opts.adaptive_rack {
+            cmd.arg("--adaptive-rack");
+        } else if s.opts.revision2_rack {
+            cmd.arg("--revision2-rack");
+        }
+        if s.opts.rack_only {
+            cmd.arg("--rack-only");
+        }
         if s.opts.periodic_texture {
             cmd.arg("--periodic-texture");
         }

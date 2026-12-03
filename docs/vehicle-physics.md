@@ -113,3 +113,7 @@ The suspension, brush/thermal tyre and powertrain coefficients are initial model
 parameters. Passing these focused checks does not qualify every Stage C–G
 manoeuvre, presentation frame rate or physical Fanatec force. Human feedback and
 hardware acceptance remain separate from simulation and requested-effect traces.
+
+Parameter set 2 gives the rear tyres 30% more lateral force capacity than the front at the same load and surface grip. Longitudinal capacity retains the original limit. Parameter set 1 recordings replay with the original circular combined-slip limit on both axles.
+
+Parameter set 3 uses a 15% rear lateral capacity increase for a balance between turn-in and rear stability.

@@ -85,6 +85,29 @@ enum Scenario {
     SpringGain,
     SignedBoundaries,
 }
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize, ValueEnum)]
+enum ConditionMode {
+    #[default]
+    Damper,
+    Friction,
+    Inertia,
+}
+impl ConditionMode {
+    fn kind(self) -> Option<u8> {
+        match self {
+            Self::Damper => None,
+            Self::Friction => Some(11),
+            Self::Inertia => Some(10),
+        }
+    }
+    fn coeff(self) -> i16 {
+        match self {
+            Self::Damper => 0,
+            Self::Friction => 819,
+            Self::Inertia => 491,
+        }
+    }
+}
 #[derive(Args, Clone)]
 struct Options {
     /// Replay version 1 physics for comparisons with older recordings.
@@ -133,10 +156,25 @@ struct Options {
     profile: u8,
     #[arg(long, value_delimiter = ',')]
     paddles: Vec<u16>,
-    #[arg(long,default_value_t=100,value_parser=clap::value_parser!(u8).range(0..=100))]
+    /// Game gain in percent (35 for driving, 100 for scripted benches).
+    #[arg(long, default_value_t=100, default_value_if("scenario", "lap", "35"), value_parser=clap::value_parser!(u8).range(0..=100))]
     gain: u8,
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=11))]
     solo: Option<u8>,
+    #[arg(long, default_value_t=5, value_parser=clap::value_parser!(u8).range(1..=5))]
+    ffb_revision: u8,
+    #[arg(long)]
+    rack_only: bool,
+    #[arg(long, help = "Use revision 2 steering weight with revision 3 cues")]
+    revision2_rack: bool,
+    /// Use the original revision 3 rack release curve.
+    #[arg(long, conflicts_with = "revision2_rack")]
+    adaptive_rack: bool,
+    /// Soften mid-pedal throttle while retaining full throttle at full travel.
+    #[arg(long)]
+    gentler_throttle: bool,
+    #[arg(long, value_enum, default_value = "damper")]
+    condition_mode: ConditionMode,
     /// Compare a dedicated sine slot for cobbles in current-physics evdev laps.
     #[arg(long)]
     periodic_texture: bool,
@@ -171,6 +209,12 @@ struct Options {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Tape {
+    #[serde(default)]
+    rack_only: bool,
+    #[serde(default)]
+    revision2_rack: bool,
+    #[serde(default)]
+    condition_mode: ConditionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ffb_revision: Option<u8>,
     #[serde(default)]
@@ -369,11 +413,11 @@ fn load(p: &Path) -> Result<Tape> {
     let t: Tape = serde_json::from_slice(&fs::read(p)?)?;
     ensure!(
         t.ffb_revision
-            .is_none_or(|v| matches!(v, 1 | steering_feedback::REVISION))
+            .is_none_or(|v| (1..=steering_feedback::REVISION).contains(&v))
             && (t.version == 1
                 || (t.version == physics::PHYSICS_VERSION
                     && matches!(t.geometry_version, Some(2 | 3 | physics::GEOMETRY_VERSION))
-                    && t.parameter_version == Some(physics::PARAMETER_VERSION)
+                    && t.parameter_version == t.physics.map(physics::Config::parameter_version)
                     && t.physics.is_some_and(|c| [240, 480].contains(&c.chassis_hz)
                         && [4, 8].contains(&c.rotational_steps))))
             && t.hz == HZ
@@ -400,8 +444,12 @@ fn load(p: &Path) -> Result<Tape> {
 }
 impl Session {
     fn new(mut opts: Options, replay: Option<Tape>, auto: bool) -> Result<Self> {
+        opts.revision2_rack = opts.ffb_revision >= 3 && !opts.adaptive_rack;
         if let Some(t) = &replay {
             opts.periodic_texture = t.periodic_texture;
+            opts.revision2_rack = t.revision2_rack;
+            opts.rack_only = t.rack_only;
+            opts.condition_mode = t.condition_mode;
             opts.track = t.track;
             opts.gain = t.gain;
             opts.solo = t.solo;
@@ -585,6 +633,10 @@ impl Session {
             && scenario == Scenario::Lap
             && opts.backend != Backend::HidPid
             && replay.as_ref().is_none_or(|t| t.ffb_revision.is_some());
+        let revision = opts.ffb_revision;
+        let revision2_rack = opts.revision2_rack;
+        let rack_only = opts.rack_only;
+        let condition_mode = opts.condition_mode;
         let periodic_texture = opts.periodic_texture;
         let driver_identity =
             device::driver_identity(opts.device.as_deref().or(opts.wheel.as_deref()));
@@ -612,11 +664,14 @@ impl Session {
             handbrake_inverted: false,
             clutch_inverted,
             tape: Tape {
+                rack_only,
+                revision2_rack,
+                condition_mode,
                 ffb_revision: current_ffb.then(|| {
                     replay
                         .as_ref()
                         .and_then(|t| t.ffb_revision)
-                        .unwrap_or(steering_feedback::REVISION)
+                        .unwrap_or(revision)
                 }),
                 recoveries: replay
                     .as_ref()
@@ -629,7 +684,7 @@ impl Session {
                 periodic_texture,
                 physics: config,
                 geometry_version: config.map(|_| geometry_version),
-                parameter_version: config.map(|_| physics::PARAMETER_VERSION),
+                parameter_version: config.map(physics::Config::parameter_version),
                 damping_changes: replay
                     .as_ref()
                     .map(|t| t.damping_changes.clone())
@@ -937,6 +992,9 @@ impl Session {
             self.mapped_input(keys)?.0
         };
         if !self.pilot && self.replay.is_none() {
+            if self.opts.gentler_throttle {
+                self.input.gas *= 0.6 + 0.4 * self.input.gas;
+            }
             if let Some(w) = &self.wheel {
                 if self.opts.paddles.len() == 2 {
                     let keys = w.0.get_key_state()?;
@@ -1016,6 +1074,18 @@ impl Session {
                 self.mixer = Default::default();
             }
             self.mixer.revision = self.tape.ffb_revision.unwrap();
+            self.mixer.revision2_rack = self.tape.revision2_rack;
+            if self.mixer.revision >= 3 {
+                let mode = self.opts.condition_mode;
+                self.mixer.v3.prepare(
+                    &self.car,
+                    self.input.brake,
+                    self.simulation.as_ref().unwrap().parameters.mass,
+                    self.damping,
+                    mode,
+                    self.opts.rack_only,
+                );
+            }
             self.mixer.sample(
                 &self.car,
                 self.simulation.as_ref().unwrap().parameters.trail,
@@ -1066,26 +1136,39 @@ impl Session {
         } else if self.opts.scenario == Scenario::Lap {
             [9, 10, 11]
                 .into_iter()
-                .filter(|kind| !mixed || *kind == 9)
+                .filter(|kind| {
+                    !mixed
+                        || *kind == 9
+                        || (self.mixer.revision >= 3
+                            && Some(*kind) == self.opts.condition_mode.kind())
+                })
                 .map(|kind| {
                     let ice = self.car.contacts.contains(&Surface::Ice);
-                    let coeff = match kind {
-                        9 => {
-                            (1638. * (f64::from(self.damping[0]) / 100.)
-                                + (if mixed {
-                                    self.car.speed.abs()
-                                } else {
-                                    self.car.speed
-                                }) * 70.
-                                    * (f64::from(self.damping[1]) / 100.))
-                                as i16
+                    let coeff = if mixed && self.mixer.revision >= 3 {
+                        if kind == 9 {
+                            self.mixer.v3.damper
+                        } else {
+                            self.opts.condition_mode.coeff()
                         }
-                        10 => 1638,
-                        _ => {
-                            if ice {
-                                300
-                            } else {
-                                3277
+                    } else {
+                        match kind {
+                            9 => {
+                                (1638. * (f64::from(self.damping[0]) / 100.)
+                                    + (if mixed {
+                                        self.car.speed.abs()
+                                    } else {
+                                        self.car.speed
+                                    }) * 70.
+                                        * (f64::from(self.damping[1]) / 100.))
+                                    as i16
+                            }
+                            10 => 1638,
+                            _ => {
+                                if ice {
+                                    300
+                                } else {
+                                    3277
+                                }
                             }
                         }
                     };
@@ -1142,6 +1225,7 @@ impl Session {
                 rack: e,
                 mixed_level: self.mixer.level(false),
                 damper: conditions[0],
+                extra: conditions.get(1).copied(),
                 cobbles,
             };
             if let Err(err) = self.worker.as_ref().unwrap().publish(frame) {
@@ -1215,7 +1299,7 @@ impl Session {
                 let transport = self.worker.as_ref().map(|w| w.stats());
                 let submitted = self.submissions + transport.as_ref().map_or(0, |t| t.submitted);
                 let accepted = self.calls + transport.as_ref().map_or(0, |t| t.uploads);
-                serde_json::json!({"mixer":mixed.then_some(&self.mixer),"periodic_request":cobbles,"transport":transport,"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":submitted,"accepted_batches":accepted,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":if mixed {self.mixer.steering.abs()>0.9} else {self.car.alignment_clipped}})
+                serde_json::json!({"mixer":mixed.then_some(&self.mixer),"periodic_request":cobbles,"transport":transport,"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":submitted,"accepted_batches":accepted,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":if mixed {self.mixer.steering_limited} else {self.car.alignment_clipped}})
             };
             serde_json::to_writer(&mut *f, &frame)?;
             writeln!(f)?
@@ -1319,7 +1403,7 @@ impl Session {
                 }
             }
         }
-        let summary = serde_json::json!({"driver":self.driver_identity,"ffb_settings":self.tape.ffb_revision.map(steering_feedback::settings),"ffb_revision":self.tape.ffb_revision,"physics_version":self.tape.version,"periodic_texture":self.opts.periodic_texture,"last_continuous_session":self.last_transport,"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
+        let summary = serde_json::json!({"driver":self.driver_identity,"ffb_settings":self.tape.ffb_revision.map(|r|steering_feedback::settings(r,self.tape.revision2_rack)),"ffb_revision":self.tape.ffb_revision,"physics_version":self.tape.version,"periodic_texture":self.opts.periodic_texture,"last_continuous_session":self.last_transport,"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
         let json = serde_json::to_string_pretty(&summary)?;
         if let Some(p) = &self.opts.out {
             fs::write(p.join("summary.json"), &json)?

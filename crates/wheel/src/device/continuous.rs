@@ -16,6 +16,7 @@ pub struct Frame {
     pub rack: Effect,
     pub mixed_level: i16,
     pub damper: Effect,
+    pub extra: Option<Effect>,
     pub cobbles: Option<Effect>,
 }
 #[derive(Clone, Default, serde::Serialize)]
@@ -97,6 +98,8 @@ impl Worker {
         } else {
             None
         };
+        let device = path.to_owned();
+        let mut extra = None;
         let mailbox = shared.clone();
         let thread = thread::Builder::new()
             .name("evdev-steering".into())
@@ -135,6 +138,12 @@ impl Worker {
                             let mut zero = frame.rack;
                             zero.level = 0;
                             rack.update(zero, now, &mut stats)?;
+                        }
+                        if let Some(effect) = frame.extra {
+                            if extra.is_none() {
+                                extra = Some(Slot::new(&device)?);
+                            }
+                            extra.as_mut().unwrap().update(effect, now, &mut stats)?;
                         }
                         damper.update(frame.damper, now, &mut stats)?;
                         if let (Some(slot), Some(effect)) = (&mut texture, frame.cobbles) {

@@ -9,7 +9,7 @@ use rapier3d_f64::{
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
 pub const GEOMETRY_VERSION: u32 = 4;
-pub const PARAMETER_VERSION: u32 = 1;
+pub const PARAMETER_VERSION: u32 = 3;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
@@ -42,14 +42,59 @@ pub enum RoadCondition {
     Snow,
     Ice,
 }
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub enum RearGrip {
+    #[default]
+    Original,
+    Plus30,
+    Plus15,
+}
+
+// Older recordings used a boolean for the first two setups.
+fn write_rear_grip<S: serde::Serializer>(value: &RearGrip, s: S) -> Result<S::Ok, S::Error> {
+    match value {
+        RearGrip::Original => s.serialize_bool(false),
+        RearGrip::Plus30 => s.serialize_bool(true),
+        RearGrip::Plus15 => value.serialize(s),
+    }
+}
+fn read_rear_grip<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RearGrip, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Legacy(bool),
+        Named(RearGrip),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Legacy(false) => RearGrip::Original,
+        Stored::Legacy(true) => RearGrip::Plus30,
+        Stored::Named(value) => value,
+    })
+}
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Config {
     pub vehicle: Vehicle,
     pub differential: Differential,
     pub road: RoadCondition,
     pub lead_car: bool,
+    #[serde(
+        default,
+        rename = "wider_rear_tyres",
+        serialize_with = "write_rear_grip",
+        deserialize_with = "read_rear_grip"
+    )]
+    pub rear_grip: RearGrip,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
+}
+impl Config {
+    pub fn parameter_version(self) -> u32 {
+        match self.rear_grip {
+            RearGrip::Original => 1,
+            RearGrip::Plus30 => 2,
+            RearGrip::Plus15 => PARAMETER_VERSION,
+        }
+    }
 }
 impl Default for Config {
     fn default() -> Self {
@@ -58,6 +103,7 @@ impl Default for Config {
             differential: Differential::Open,
             road: RoadCondition::Dry,
             lead_car: false,
+            rear_grip: RearGrip::Plus15,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -122,6 +168,10 @@ pub struct WheelState {
     pub aligning: f64,
     #[serde(skip)] // Transient mixer input; preserve legacy tape hashes.
     pub grip_demand: f64,
+    #[serde(skip)]
+    pub contact_vx: f64,
+    #[serde(skip)]
+    pub longitudinal_slip: f64,
     pub slip_angle: f64,
     pub bristle: [f64; 2],
     pub tread_c: f64,
@@ -150,6 +200,8 @@ impl Default for WheelState {
             force: [0.; 3],
             aligning: 0.,
             grip_demand: 0.,
+            contact_vx: 0.,
+            longitudinal_slip: 0.,
             slip_angle: 0.,
             bristle: [0.; 2],
             tread_c: 20.,
@@ -657,6 +709,8 @@ impl Simulator {
             w.force = [0.; 3];
             w.aligning = 0.;
             w.grip_demand = 0.;
+            w.contact_vx = 0.;
+            w.longitudinal_slip = 0.;
             w.road_velocity = [0.; 3];
             w.load = 0.;
             if let Some(h) = hit {
@@ -681,6 +735,10 @@ impl Simulator {
                     w.contact = true;
                     w.load = tire_support;
                     let slip = [R * w.omega - vx, -vy];
+                    if tire_support > 0. {
+                        w.contact_vx = vx;
+                        w.longitudinal_slip = slip[0] / vx.abs().max(2.);
+                    }
                     let decay = vx.abs() / 0.3;
                     for j in 0..2 {
                         w.bristle[j] = (w.bristle[j] + slip[j] * dt) / (1. + decay * dt);
@@ -719,7 +777,17 @@ impl Simulator {
                     mu *= (1. - 0.08 * (tire_support / p.preload - 1.)).clamp(0.65, 1.15);
                     mu *= (1. - 0.00004 * (w.tread_c - 70.).powi(2)).clamp(0.7, 1.);
                     let limit = mu * tire_support;
-                    let magnitude = fx.hypot(fy);
+                    // Staggered setup increases rear lateral capacity on the combined-slip ellipse.
+                    let lateral_capacity = if n >= 2 {
+                        match self.config.rear_grip {
+                            RearGrip::Original => 1.,
+                            RearGrip::Plus30 => 1.30,
+                            RearGrip::Plus15 => 1.15,
+                        }
+                    } else {
+                        1.0
+                    };
+                    let magnitude = fx.hypot(fy / lateral_capacity);
                     w.grip_demand = magnitude / limit.max(1.);
                     if magnitude > limit && magnitude > 0. {
                         let k = limit / magnitude;

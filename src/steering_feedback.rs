@@ -4,20 +4,26 @@ use drive_sim::{Car, DT, Surface};
 use serde::Serialize;
 use std::f64::consts::TAU;
 
-pub const REVISION: u8 = 2;
+mod grip;
+pub const REVISION: u8 = 5;
 const STEERING_RATIO: f64 = 16.;
 const ASSIST: f64 = 0.25;
 const REFERENCE_NM: f64 = 8.;
 const SLEW: f64 = 6.;
 const STEERING_HZ: f64 = 12.;
 const DETAIL_HZ: [f64; 2] = [8., 35.];
-pub fn settings(revision: u8) -> serde_json::Value {
+pub fn settings(revision: u8, revision2_rack: bool) -> serde_json::Value {
+    if revision >= 3 {
+        return serde_json::json!({"assist":ASSIST,"reference_nm":REFERENCE_NM,"ratio":STEERING_RATIO,"rack_hz":if revision2_rack {[12,12]} else {[12,20]},"rack_slew_per_second":if revision2_rack {[6,6]} else {[6,14]},"cue_order":["rack","braking_moment","rear_catch","contact","brake_scrub","lateral_scrub","road"],"texture_limit":0.25});
+    }
     serde_json::json!({"assist":ASSIST,"reference_nm":REFERENCE_NM,"ratio":STEERING_RATIO,"steering_hz":STEERING_HZ,"slew_per_second":SLEW,"texture_band_hz":DETAIL_HZ,"texture_limit":if revision==1 {0.1}else{0.25}})
 }
 
 #[derive(Default, Debug, Serialize)]
 pub struct Mixer {
     pub revision: u8,
+    pub revision2_rack: bool,
+    pub v3: grip::Grip,
     previous_load: [Option<f64>; 2],
     pub demand: [f64; 2],
     pub moments_nm: [f64; 2],
@@ -42,6 +48,7 @@ impl Mixer {
         let wheels = &car.dynamics.as_ref().expect("current physics").wheels;
         let speed = car.speed.abs();
         let gate = ((speed - 0.2) / 1.8).clamp(0., 1.);
+        let adaptive_rack = self.revision >= 3 && !self.revision2_rack;
         let mut bump = 0.;
         let mut cobbles = 0.;
         let mut limit = 0.1;
@@ -53,7 +60,11 @@ impl Mixer {
             if !w.contact || w.load <= 0. {
                 continue;
             }
-            let x = ((w.grip_demand - 0.82) / 0.58).clamp(0., 1.);
+            let x = if adaptive_rack {
+                ((w.grip_demand - 0.78) / 0.40).clamp(0., 1.)
+            } else {
+                ((w.grip_demand - 0.82) / 0.58).clamp(0., 1.)
+            };
             let pneumatic = 0.085 * (1. - x * x * (3. - 2. * x));
             self.moments_nm[i] = w.force[1] * (trail + pneumatic);
             let side = if i == 0 { 1. } else { -1. };
@@ -73,9 +84,11 @@ impl Mixer {
         }
         self.shaft_nm = self.moments_nm.iter().sum::<f64>() * ASSIST / STEERING_RATIO;
         let alpha = |hz: f64| 1. - (-TAU * hz * DT).exp();
-        self.steering += ((self.shaft_nm / REFERENCE_NM * gate - self.steering)
-            * alpha(STEERING_HZ))
-        .clamp(-SLEW * DT, SLEW * DT);
+        if !adaptive_rack {
+            self.steering += ((self.shaft_nm / REFERENCE_NM * gate - self.steering)
+                * alpha(STEERING_HZ))
+            .clamp(-SLEW * DT, SLEW * DT);
+        }
         self.low += alpha(DETAIL_HZ[0]) * (bump - self.low);
         self.band += alpha(DETAIL_HZ[1]) * (bump - self.low - self.band);
         let hz = (speed / 0.6).min(35.);
@@ -95,17 +108,23 @@ impl Mixer {
         self.steering_limited = self.steering.abs() > 0.9;
         self.pre_clamp =
             self.steering + self.texture + self.cobble_amplitude * (TAU * self.phase).sin();
-        let next = (self.steering.clamp(-0.9, 0.9)
-            + self.texture
-            + self.cobble_amplitude * (TAU * self.phase).sin())
-        .clamp(-1., 1.);
+        let next = if self.revision >= 3 {
+            self.grip_sample(car, self.band.clamp(-limit, limit) * gate)
+        } else {
+            (self.steering.clamp(-0.9, 0.9)
+                + self.texture
+                + self.cobble_amplitude * (TAU * self.phase).sin())
+            .clamp(-1., 1.)
+        };
         self.delta = next - self.normalized;
         self.rate = self.delta / DT;
         self.max_step = self.max_step.max(self.delta.abs());
         self.normalized = next;
     }
     pub fn level(&self, separate: bool) -> i16 {
-        let value = if separate {
+        let value = if separate && self.revision >= 3 {
+            self.v3.separate
+        } else if separate {
             (self.steering.clamp(-0.9, 0.9) + self.texture)
                 .clamp(-1. + self.cobble_amplitude, 1. - self.cobble_amplitude)
         } else {

@@ -246,7 +246,12 @@ fn linux_effect_lifecycle_disconnect_reconnect_and_watchdog() -> Result<()> {
 fn continuous_updates_renew_without_replaying_samples_and_stall_stops() -> Result<()> {
     use drive_sim::Effect;
     use drive_wheel::device::continuous::{Frame, Worker};
-    for slots in [2, 3] {
+    for (slots, condition) in [
+        (2, None),
+        (3, None),
+        (4, Some((10, 491))),
+        (4, Some((11, 819))),
+    ] {
         let mut wheel = Wheel::new(slots)?;
         let mut output = Worker::new(&wheel.node, true)?;
         let effect = Effect {
@@ -258,6 +263,11 @@ fn continuous_updates_renew_without_replaying_samples_and_stall_stops() -> Resul
         };
         for tick in 0..70 {
             let frame = Frame {
+                extra: condition.map(|(kind, coeff)| Effect {
+                    kind,
+                    coeff,
+                    ..effect
+                }),
                 tick,
                 rack: Effect {
                     level: 2000 + tick as i16,
