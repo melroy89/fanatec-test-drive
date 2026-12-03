@@ -23,7 +23,7 @@ impl Wizard {
             "Turn fully left",
             "Centre the wheel and press only the accelerator fully",
             "Release the accelerator and press only the brake fully",
-        ][self.samples.len()]
+        ][4.min(self.samples.len())]
     }
     pub fn sample(&mut self, device: &Device) -> Result<Option<Calibration>> {
         self.samples.push(
@@ -109,17 +109,24 @@ impl Calibration {
         Ok(())
     }
     pub fn value(&self, n: usize, raw: i32) -> f64 {
-        let raw = raw.clamp(self.low[n], self.high[n]);
+        let low = f64::from(self.low[n]);
+        let high = f64::from(self.high[n]);
+        if high < low {
+            return 0.;
+        }
+        let raw = f64::from(raw).clamp(low, high);
         if n == 0 {
-            let delta = f64::from(raw) - f64::from(self.center);
+            let center = f64::from(self.center);
+            let delta = raw - center;
             let span = if delta < 0. {
-                self.center - self.low[0]
+                center - low
             } else {
-                self.high[0] - self.center
+                high - center
             };
-            delta / f64::from(span) * if self.inverted[n] { -1. } else { 1. }
+            (delta / span.max(1.)).clamp(-1., 1.) * if self.inverted[n] { -1. } else { 1. }
         } else {
-            let v = f64::from(raw - self.low[n]) / f64::from(self.high[n] - self.low[n]);
+            let span = high - low;
+            let v = (raw - low) / span.max(1.);
             if self.inverted[n] { 1. - v } else { v }
         }
     }
@@ -166,5 +173,37 @@ mod tests {
             axes(500, 0, 0),
         ];
         assert!(Calibration::from_samples(&samples).is_err());
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+    #[test]
+    fn prompt_is_safe_after_the_last_sample_and_zero_spans_stay_finite() {
+        let wizard = Wizard {
+            samples: vec![vec![]; 8],
+        };
+        assert!(wizard.prompt().contains("brake"));
+        let invalid = Calibration {
+            axes: [0, 1, 2],
+            low: [0; 3],
+            high: [0; 3],
+            center: 0,
+            inverted: [false; 3],
+        };
+        assert!(invalid.validate().is_err());
+        for n in 0..3 {
+            assert!(invalid.value(n, 0).is_finite());
+        }
+        let extreme = Calibration {
+            low: [i32::MIN; 3],
+            high: [i32::MAX; 3],
+            ..invalid
+        };
+        extreme.validate().unwrap();
+        assert_eq!(extreme.value(0, i32::MIN), -1.);
+        assert_eq!(extreme.value(0, i32::MAX), 1.);
+        assert_eq!(extreme.value(1, i32::MAX), 1.);
     }
 }

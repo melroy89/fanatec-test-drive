@@ -1,0 +1,94 @@
+   Compiling drive-sim v0.1.0 (/home/melroy/Documents/projects/fanatec-test-drive/crates/sim)
+   Compiling drive-wheel v0.1.0 (/home/melroy/Documents/projects/fanatec-test-drive/crates/wheel)
+   Compiling fanatec-test-drive v0.1.0 (/home/melroy/Documents/projects/fanatec-test-drive)
+    Finished `release` profile [optimized] target(s) in 2.74s
+     Running unittests src/lib.rs (target/release/deps/drive_sim-c6fc43bd42f48e73)
+
+running 28 tests
+test physics::tests::impulse_limits_do_not_reverse_brakes_or_overshoot_clutch ... ok
+test physics::tests::surface_velocity_includes_rotation_and_fixed_is_zero ... ok
+test tests::handling_lane_integrates_two_quarter_turns_and_a_hairpin ... ok
+test tests::alpine_ice_has_dry_approaches_and_recovery ... ok
+test tests::ice_braking_and_one_sided_kerbs ... ok
+test tests::texture_frequency_tracks_speed_and_surface ... ok
+test transforms::tests::exact_basis_and_roundtrips ... ok
+test transforms::tests::points_signs_and_banked_contact ... ok
+test tests::alpine_corners_have_room_for_both_road_edges ... ok
+test tests::lap_exercises_all_surfaces_and_stays_on_course ... ok
+test tests::handling_lane_has_clear_runoff_between_separate_sections ... ok
+test physics::world_tests::diagonals_station_boundaries_and_closed_seam_have_continuous_normals ... ok
+test physics::tests::contact_queries_exclude_the_chassis_from_inside ... ok
+test physics::boundary_tests::ray_hit_records_moving_surface_velocity_without_penetration ... ok
+test physics::boundary_tests::finite_width_and_longitudinal_footprints_detect_partial_kerb_support ... ok
+test physics::boundary_tests::projection_accepts_large_displacements_and_unwraps_both_directions ... ok
+test physics::world_tests::two_dynamic_chassis_share_one_world_and_exchange_impulse ... ok
+test physics::world_tests::direct_and_glancing_rail_impacts_do_not_tunnel ... ok
+test physics::boundary_tests::main_substep_counter_is_independent_of_lead_car_and_recovery ... ok
+settled y=0.6930827474865423 load=11773.031623175462 target=11772 vel=[-1.8326044377297226e-12, 3.2872652329051095e-12, -5.859558019278927e-12] wheels=[(0.30094707688220973, 2916.91750288098), (0.300947076925049, 2916.9175011442712), (0.2990341935837053, 2969.598308341495), (0.29903419352284644, 2969.5983108087175)]
+test physics::tests::settles_with_supported_weight_and_no_airborne_forces ... ok
+Open split-grip spin difference 77.73045203547392
+test physics::qualification::reverse_and_split_grip_are_finite_and_heat_is_generated ... ok
+two-car tick p99 0.898 ms
+test physics::handling_tests::performance_two_car_tick_p99 ... ok
+steer -1 radius 31.96759105626526 speed 2.732420557156803 rate 0.0854747039541789
+test physics::handling_tests::bump_response_decays_and_braking_transfers_load_forward ... ok
+slope hold drift 0.00009731249893532901
+test physics::world_tests::banked_road_holds_on_brake_and_releases_downhill ... ok
+at brake speed 17.21103824540755 pos [-0.2574325361116557, 0.716567949144826, 45.3207720941893]
+Lsd split-grip spin difference 74.82409387048723
+test physics::handling_tests::lsd_reduces_split_grip_wheel_speed_difference ... ok
+steer 1 radius 31.96721025822632 speed 2.7324145693554045 rate -0.08547550589139084
+test physics::qualification::mirrored_turns_follow_geometric_radius_at_ten_kmh ... ok
+rest drift 0.0000000000010658141036401503 speed -0.00000000000020448601718969421
+test physics::tests::brake_to_rest_and_deterministic_replay ... ok
+integration 480Hz/4x base (11.707361640708399, 0.0595502290274271) candidate (11.703550271927613, 0.059483103210010324)
+integration 240Hz/8x base (11.707361640708399, 0.0595502290274271) candidate (11.70736174749261, 0.05955022892029957)
+test physics::qualification::chassis_and_rotation_integration_converge ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.21s
+
+     Running unittests src/lib.rs (target/release/deps/drive_wheel-b6a12386750b0feb)
+
+running 2 tests
+test calibrate::tests::wizard_rejects_an_unmoved_pedal ... ok
+test calibrate::tests::wizard_maps_inverted_steering_and_independent_pedals ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/wire.rs (target/release/deps/wire-baa56ec7da637199)
+
+running 3 tests
+test archived_sign_and_high_precision_vectors ... ok
+test kernel_ioctl_size_matches_native_ff_effect ... ok
+test captured_gain_requires_both_coefficients_completions_and_stops ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (target/release/deps/fanatec_test_drive-3b47d886d57eb207)
+
+running 4 tests
+test bench_tests::pid_reports_cover_order_gain_two_axes_repeats_and_reuse ... ok
+test session_tests::direct_garage_launch_starts_frozen_and_services_cancellation ... ok
+test session_tests::legacy_recordings_retain_the_original_physics ... ok
+test session_tests::garage_pause_freezes_drive_and_resume_matches_control ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.07s
+
+     Running tests/virtual_wheel.rs (target/release/deps/virtual_wheel-f85d3e7ec617b71b)
+
+running 1 test
+test linux_effect_lifecycle_disconnect_reconnect_and_watchdog ... ignored, requires writable /dev/uinput
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests drive_sim
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests drive_wheel
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

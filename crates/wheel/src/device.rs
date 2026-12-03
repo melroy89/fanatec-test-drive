@@ -42,11 +42,14 @@ impl Wheel {
         cal: Option<&crate::calibrate::Calibration>,
     ) -> Result<Input> {
         let mut v = [0.; 3];
+        if let Some(c) = cal {
+            c.validate()?;
+        }
+        let absinfo: Vec<_> = self.0.get_absinfo()?.collect();
         let axes = cal.map_or(axes, |c| c.axes);
         for (n, code) in axes.into_iter().enumerate() {
-            let (_, a) = self
-                .0
-                .get_absinfo()?
+            let (_, a) = absinfo
+                .iter()
                 .find(|(c, _)| c.0 == code)
                 .context("configured axis missing")?;
             if let Some(c) = cal {
@@ -57,8 +60,9 @@ impl Wheel {
                 continue;
             }
             ensure!(a.maximum() > a.minimum(), "invalid axis range");
-            let x = ((a.value() - a.minimum()) as f64 / (a.maximum() - a.minimum()) as f64)
-                .clamp(0., 1.);
+            let x = ((f64::from(a.value()) - f64::from(a.minimum()))
+                / (f64::from(a.maximum()) - f64::from(a.minimum())))
+            .clamp(0., 1.);
             v[n] = if invert[n] { 1. - x } else { x }
         }
         Ok(Input {
@@ -66,6 +70,7 @@ impl Wheel {
             gas: v[1],
             brake: v[2],
             shift: 0,
+            ..Default::default()
         })
     }
 }
@@ -75,7 +80,7 @@ pub enum Backend {
     Evdev,
     HidPid,
 }
-pub enum Output {
+enum OutputBackend {
     Trace,
     Ev(Device, i16, u8),
     Pid(File, u8, u8),
@@ -98,7 +103,7 @@ impl Default for Playback {
         }
     }
 }
-impl Output {
+impl OutputBackend {
     pub fn open(mode: Backend, path: Option<&Path>, arm: bool) -> Result<Self> {
         if mode == Backend::Trace {
             return Ok(Self::Trace);
@@ -159,7 +164,8 @@ impl Output {
                 *k = 0
             }
             Self::Ev(d, id, _) if *id >= 0 => {
-                d.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, *id as u16, 0)])?;
+                let stopped =
+                    d.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, *id as u16, 0)]);
                 let r = unsafe {
                     libc::ioctl(
                         d.as_raw_fd(),
@@ -170,14 +176,12 @@ impl Output {
                 if r < 0 {
                     return Err(std::io::Error::last_os_error().into());
                 }
-                *id = -1
+                *id = -1;
+                stopped?;
             }
             _ => {}
         }
         Ok(())
-    }
-    pub fn apply(&mut self, e: Effect, signs: [bool; 2]) -> Result<()> {
-        self.play(e, signs, Playback::default())
     }
     pub fn play(&mut self, e: Effect, signs: [bool; 2], playback: Playback) -> Result<()> {
         if matches!(self,Self::Ev(_,id,k) if *id>=0 && *k!=e.kind)
@@ -199,8 +203,16 @@ impl Output {
                 set[11] = e.gain;
                 set[13] = 1;
                 let signed = [
-                    if signs[0] { -e.coeff } else { e.coeff },
-                    if signs[1] { -e.coeff } else { e.coeff },
+                    if signs[0] {
+                        e.coeff.saturating_neg()
+                    } else {
+                        e.coeff
+                    },
+                    if signs[1] {
+                        e.coeff.saturating_neg()
+                    } else {
+                        e.coeff
+                    },
                 ];
                 let blocks = playback.blocks.unwrap_or([signed, [0, 0]]);
                 let mut params = vec![];
@@ -298,8 +310,16 @@ impl Output {
                             }
                         } else {
                             let c = &mut blocks[0];
-                            c.right_coeff = if signs[0] { -coeff } else { coeff };
-                            c.left_coeff = if signs[1] { -coeff } else { coeff };
+                            c.right_coeff = if signs[0] {
+                                coeff.saturating_neg()
+                            } else {
+                                coeff
+                            };
+                            c.left_coeff = if signs[1] {
+                                coeff.saturating_neg()
+                            } else {
+                                coeff
+                            };
                             c.right_saturation = 768;
                             c.left_saturation = 768;
                         }
@@ -308,8 +328,8 @@ impl Output {
                     {
                         return Err(std::io::Error::last_os_error().into());
                     }
+                    *id = ff.id;
                 }
-                *id = ff.id;
                 *k = e.kind;
                 d.send_events(&[InputEvent::new(
                     EventType::FORCEFEEDBACK.0,
@@ -321,8 +341,235 @@ impl Output {
         Ok(())
     }
 }
-impl Drop for Output {
+impl Drop for OutputBackend {
     fn drop(&mut self) {
         let _ = self.stop();
+    }
+}
+
+/// Counts driving commands at each boundary, not measured wheel torque or USB traffic.
+/// `limited` counts requests processed by the limiter, including unchanged requests.
+/// `clipped` counts changed requests. Lifecycle stops are counted separately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub struct FeedbackCounters {
+    pub requested: u64,
+    pub limited: u64,
+    pub clipped: u64,
+    pub submitted: u64,
+    pub accepted: u64,
+    pub stops: u64,
+}
+pub(crate) struct FeedbackState {
+    pub counters: FeedbackCounters,
+    pub armed: bool,
+    pub paused: bool,
+    pub resume_armed: bool,
+}
+impl FeedbackState {
+    pub fn new() -> Self {
+        Self {
+            counters: FeedbackCounters::default(),
+            armed: true,
+            paused: false,
+            resume_armed: false,
+        }
+    }
+    pub fn pause(&mut self) -> bool {
+        if self.paused {
+            return false;
+        }
+        self.paused = true;
+        self.resume_armed = self.armed;
+        self.armed = false;
+        true
+    }
+    pub fn resume(&mut self) {
+        if self.paused {
+            self.paused = false;
+            self.armed = self.resume_armed;
+            self.resume_armed = false;
+        }
+    }
+    pub fn disarm(&mut self) {
+        self.armed = false;
+        self.resume_armed = false;
+    }
+}
+pub struct Output {
+    backend: OutputBackend,
+    state: FeedbackState,
+}
+impl Output {
+    pub fn open(mode: Backend, path: Option<&Path>, arm: bool) -> Result<Self> {
+        Ok(Self {
+            backend: OutputBackend::open(mode, path, arm)?,
+            state: FeedbackState::new(),
+        })
+    }
+    /// A caller-owned PID transport, useful for protocol fixtures and custom transports.
+    /// Selecting a physical device through `open` retains its explicit opt-in checks.
+    pub fn from_pid_transport(file: File) -> Self {
+        Self {
+            backend: OutputBackend::Pid(file, 0, 0),
+            state: FeedbackState::new(),
+        }
+    }
+    pub fn counters(&self) -> FeedbackCounters {
+        self.state.counters
+    }
+    pub fn second_damper(&mut self) {
+        self.backend.second_damper();
+    }
+    pub fn begin(&mut self) -> Result<()> {
+        self.backend.begin()
+    }
+    pub fn stop(&mut self) -> Result<()> {
+        self.state.counters.stops += 1;
+        self.backend.stop()
+    }
+    pub fn pause(&mut self) -> Result<()> {
+        if self.state.pause() {
+            if let Err(e) = self.stop() {
+                self.state.disarm();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    /// Restore the previous arming state without replaying an obsolete force request.
+    pub fn resume(&mut self) {
+        self.state.resume();
+    }
+    pub fn disarm(&mut self) -> Result<()> {
+        self.state.disarm();
+        self.stop()
+    }
+    /// Explicit deliberate rearming; paused output cannot be armed.
+    pub fn rearm(&mut self) -> Result<()> {
+        ensure!(!self.state.paused, "cannot arm paused output");
+        self.state.armed = true;
+        Ok(())
+    }
+    pub fn apply(&mut self, e: Effect, signs: [bool; 2]) -> Result<()> {
+        self.play(e, signs, Playback::default())
+    }
+    pub fn play(&mut self, mut e: Effect, signs: [bool; 2], playback: Playback) -> Result<()> {
+        self.state.counters.requested += 1;
+        if self.state.paused || !self.state.armed {
+            return Ok(());
+        }
+        self.state.counters.limited += 1;
+        if e.gain > 100 {
+            self.state.counters.clipped += 1;
+            e.gain = 100;
+        }
+        if matches!(self.backend, OutputBackend::Trace) {
+            return Ok(());
+        }
+        self.state.counters.submitted += 1;
+        self.backend.play(e, signs, playback)?;
+        self.state.counters.accepted += 1;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    use std::{os::unix::net::UnixDatagram, time::Duration};
+    fn effect() -> Effect {
+        Effect {
+            kind: 9,
+            coeff: 3277,
+            level: 0,
+            period: 0,
+            gain: 100,
+        }
+    }
+    #[test]
+    fn pause_resume_and_sticky_disarm_do_not_replay_stale_requests() {
+        let (transport, reader) = UnixDatagram::pair().unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        let mut output = Output::from_pid_transport(std::os::fd::OwnedFd::from(transport).into());
+        let read = || {
+            let mut b = [0; 64];
+            let n = reader.recv(&mut b).unwrap();
+            b[..n].to_vec()
+        };
+        let empty = || {
+            let mut b = [0; 64];
+            assert!(reader.recv(&mut b).is_err());
+        };
+        output.apply(effect(), [false; 2]).unwrap();
+        for _ in 0..3 {
+            read();
+        }
+        output.pause().unwrap();
+        assert_eq!(read(), [26, 9, 3, 0]);
+        output.apply(effect(), [false; 2]).unwrap();
+        output.pause().unwrap();
+        empty();
+        output.resume();
+        empty(); // Resume never resends the force last seen before pause.
+        output.apply(effect(), [false; 2]).unwrap();
+        for _ in 0..3 {
+            read();
+        }
+        output.disarm().unwrap();
+        assert_eq!(read(), [26, 9, 3, 0]);
+        output.apply(effect(), [false; 2]).unwrap();
+        output.resume();
+        output.apply(effect(), [false; 2]).unwrap();
+        empty();
+        output.rearm().unwrap();
+        output
+            .apply(
+                Effect {
+                    gain: 255,
+                    ..effect()
+                },
+                [false; 2],
+            )
+            .unwrap();
+        for _ in 0..3 {
+            read();
+        }
+        assert_eq!(
+            output.counters(),
+            FeedbackCounters {
+                requested: 6,
+                limited: 3,
+                clipped: 1,
+                submitted: 3,
+                accepted: 3,
+                stops: 2
+            }
+        );
+    }
+    #[test]
+    fn failed_writes_are_submitted_but_not_accepted_and_failed_pause_stays_disarmed() {
+        let transport = OpenOptions::new().write(true).open("/dev/full").unwrap();
+        let mut output = Output::from_pid_transport(transport);
+        assert!(output.apply(effect(), [false; 2]).is_err());
+        assert!(output.pause().is_err());
+        output.resume();
+        output.apply(effect(), [false; 2]).unwrap();
+        let c = output.counters();
+        assert_eq!(
+            (c.requested, c.limited, c.submitted, c.accepted),
+            (2, 1, 1, 0)
+        );
+    }
+    #[test]
+    fn trace_requests_are_not_reported_as_hardware_submission_or_acceptance() {
+        let mut output = Output::open(Backend::Trace, None, false).unwrap();
+        output.apply(effect(), [false; 2]).unwrap();
+        let c = output.counters();
+        assert_eq!(
+            (c.requested, c.limited, c.submitted, c.accepted),
+            (1, 1, 0, 0)
+        );
     }
 }

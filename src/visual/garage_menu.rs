@@ -845,7 +845,7 @@ pub(super) fn meters(
         let val = if n == 0 {
             format!(
                 "{:+.0}°",
-                s.input.steer
+                s.garage_sample.mapped.steer
                     * f64::from(if s.lock_degrees == 0 {
                         s.physical_degrees
                     } else {
@@ -854,7 +854,10 @@ pub(super) fn meters(
                     / 2.
             )
         } else {
-            format!("{:.0}%", [s.input.gas, s.input.brake][n - 1] * 100.)
+            format!(
+                "{:.0}%",
+                [s.garage_sample.mapped.gas, s.garage_sample.mapped.brake][n - 1] * 100.
+            )
         };
         if t.0 != val {
             t.0 = val;
@@ -862,7 +865,11 @@ pub(super) fn meters(
     }
     for (mut node, fill) in &mut nodes {
         if let Some(fill) = fill {
-            let value = [(s.input.steer + 1.) * 0.5, s.input.gas, s.input.brake][fill.0];
+            let value = [
+                (s.garage_sample.mapped.steer + 1.) * 0.5,
+                s.garage_sample.mapped.gas,
+                s.garage_sample.mapped.brake,
+            ][fill.0];
             if fill.0 == 0 {
                 node.position_type = PositionType::Absolute;
                 node.left = percent((value.min(0.5) * 100.) as f32);
@@ -894,8 +901,6 @@ pub(super) fn live_inputs(
     s: NonSend<Session>,
     menu: Res<Menu>,
     view: Res<View>,
-    mut last: Local<Vec<u16>>,
-    mut recent: Local<String>,
     mut panel: Single<(&mut Node, &mut Text), With<LiveInputs>>,
     mut grid: Single<&mut Node, (With<AxisGrid>, Without<LiveInputs>, Without<AxisCell>)>,
     mut cells: Query<(&AxisCell, &mut Node), Without<LiveInputs>>,
@@ -919,47 +924,21 @@ pub(super) fn live_inputs(
         return;
     };
     node.display = Display::Flex;
-    let device = &wheel.0;
-    let (Ok(axes), Ok(keys)) = (device.get_absinfo(), device.get_key_state()) else {
-        label.0 = "Wheel input unavailable".into();
-        return;
-    };
-    let axes: Vec<_> = axes
-        .map(|(code, info)| {
-            let name = match code.0 {
-                0 => "X".into(),
-                1 => "Y".into(),
-                2 => "Z".into(),
-                3 => "RX".into(),
-                4 => "RY".into(),
-                5 => "RZ".into(),
-                6 => "Throttle".into(),
-                7 => "Rudder".into(),
-                16 => "Hat X".into(),
-                17 => "Hat Y".into(),
-                n => format!("ABS {n}"),
-            };
-            (
-                format!("{name}    {}..{}", info.minimum(), info.maximum()),
-                format!("{}", info.value()),
-            )
-        })
-        .collect();
-    let held: Vec<_> = keys.iter().map(|k| k.0).collect();
-    let button = |id: u16| format!("{:?} ({id})", evdev::KeyCode(id));
-    for id in held.iter().filter(|id| !last.contains(id)) {
-        *recent = format!("{} pressed", button(*id));
-    }
-    for id in last.iter().filter(|id| !held.contains(id)) {
-        *recent = format!("{} released", button(*id));
-    }
-    let names = held
+    let _ = wheel;
+    let axes: Vec<_> = s
+        .garage_sample
+        .axes
         .iter()
-        .copied()
-        .map(button)
+        .map(|(code, lo, hi, value)| (format!("ABS {code}    {lo}..{hi}"), value.to_string()))
+        .collect();
+    let names = s
+        .garage_sample
+        .buttons
+        .iter()
+        .map(|id| format!("{:?} ({id})", evdev::KeyCode(*id)))
         .collect::<Vec<_>>()
         .join(", ");
-    *last = held;
+    let recent = &s.garage_sample.last_transition;
     if menu.page == Page::Signals {
         for (c, mut node) in &mut cells {
             node.display = if c.0 < axes.len() {
@@ -987,7 +966,7 @@ pub(super) fn live_inputs(
             if !names.is_empty() {
                 &names
             } else if !recent.is_empty() {
-                &recent
+                recent
             } else {
                 "Press a button or paddle"
             }
@@ -996,7 +975,7 @@ pub(super) fn live_inputs(
         format!(
             "Held   {}\nLast   {}",
             if names.is_empty() { "None" } else { &names },
-            if recent.is_empty() { "—" } else { &recent }
+            if recent.is_empty() { "—" } else { recent }
         )
     };
     if label.0 != display {

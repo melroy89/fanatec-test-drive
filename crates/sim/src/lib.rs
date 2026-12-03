@@ -1,3 +1,6 @@
+pub mod geometry;
+pub mod physics;
+pub mod transforms;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;
 pub const HZ: u32 = 120;
@@ -22,6 +25,8 @@ pub enum Surface {
     Kerb,
     Ice,
     Grass,
+    Air,
+    Object,
 }
 pub fn section(s: f64) -> usize {
     (s.rem_euclid(LENGTH) / 60.) as usize
@@ -203,12 +208,19 @@ impl Surface {
         }
     }
 }
+fn zero(v: &f64) -> bool {
+    *v == 0.
+}
 #[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
 pub struct Input {
     pub steer: f64,
     pub gas: f64,
     pub brake: f64,
     pub shift: i8,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub clutch: f64,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub handbrake: f64,
 }
 #[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
 pub struct Effect {
@@ -220,6 +232,8 @@ pub struct Effect {
 }
 #[derive(Clone, Serialize, Deserialize, Debug)]
 pub struct Car {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamics: Option<physics::VehicleState>,
     pub tick: u64,
     pub s: f64,
     pub x: f64,
@@ -239,6 +253,7 @@ pub struct Car {
 impl Car {
     pub fn new(track: Track) -> Self {
         Self {
+            dynamics: None,
             tick: 0,
             s: 0.,
             x: 0.,
@@ -288,6 +303,7 @@ impl Car {
             gas: ((v - self.speed) * 0.5).clamp(0., 1.),
             brake: ((self.speed - v) * 0.25).clamp(0., 1.),
             shift: 0,
+            ..Default::default()
         }
     }
     pub fn step(&mut self, i: Input) -> Effect {
@@ -466,7 +482,7 @@ mod tests {
                     Surface::Cobbles => visited[1] = true,
                     Surface::Kerb => visited[2] = true,
                     Surface::Ice => visited[3] = true,
-                    Surface::Grass => {}
+                    Surface::Grass | Surface::Air | Surface::Object => {}
                 }
             }
             assert!(car.x.abs() < 5.5);

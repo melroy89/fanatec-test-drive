@@ -5,3 +5,6 @@ edition="2024"
 [dependencies]
 clap={version="4",features=["derive"]}
 serde={version="1",features=["derive"]}
+rapier3d-f64={version="=0.26.1",features=["enhanced-determinism"]}
+[dev-dependencies]
+serde_json={version="1",features=["float_roundtrip"]}

@@ -127,11 +127,9 @@ impl Settings {
             track: s.opts.track,
             pilot: s.pilot,
             slot: s.opts.profile,
-            controls: s
-                .opts
-                .wheel
-                .clone()
-                .map_or(Controls::Keyboard, |p| Controls::Wheel(p, s.armed)),
+            controls: s.opts.wheel.clone().map_or(Controls::Keyboard, |p| {
+                Controls::Wheel(p, s.opts.backend != Backend::Trace)
+            }),
         }
     }
     pub fn course(&mut self) {
@@ -207,6 +205,31 @@ impl Settings {
             "--profile",
             &self.slot.to_string(),
         ]);
+        if s.opts.legacy_physics {
+            cmd.arg("--legacy-physics");
+        }
+        cmd.arg("--vehicle")
+            .arg(s.opts.vehicle.to_possible_value().unwrap().get_name());
+        cmd.arg("--differential")
+            .arg(s.opts.differential.to_possible_value().unwrap().get_name());
+        cmd.arg("--road-condition").arg(
+            s.opts
+                .road_condition
+                .to_possible_value()
+                .unwrap()
+                .get_name(),
+        );
+        if s.opts.lead_car {
+            cmd.arg("--lead-car");
+        }
+        for (flag, value) in [
+            ("--clutch-axis", s.opts.clutch_axis),
+            ("--handbrake-axis", s.opts.handbrake_axis),
+        ] {
+            if let Some(value) = value {
+                cmd.arg(flag).arg(value.to_string());
+            }
+        }
         if self.pilot {
             cmd.arg("--pilot");
         }

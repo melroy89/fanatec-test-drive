@@ -86,6 +86,22 @@ enum Scenario {
 }
 #[derive(Args, Clone)]
 struct Options {
+    /// Replay version 1 physics for comparisons with older recordings.
+    #[arg(long)]
+    legacy_physics: bool,
+    #[arg(long, value_enum, default_value = "sport")]
+    vehicle: physics::Vehicle,
+    #[arg(long, value_enum, default_value = "open")]
+    differential: physics::Differential,
+    #[arg(long, value_enum, default_value = "dry")]
+    road_condition: physics::RoadCondition,
+    #[arg(long)]
+    lead_car: bool,
+    /// Optional raw ABS codes, calibrated using the reported full range.
+    #[arg(long)]
+    clutch_axis: Option<u16>,
+    #[arg(long)]
+    handbrake_axis: Option<u16>,
     #[arg(long, value_enum, default_value = "circuit", alias = "course")]
     track: Track,
     #[arg(long, value_enum, default_value = "lap")]
@@ -149,6 +165,12 @@ struct Options {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Tape {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    physics: Option<physics::Config>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    geometry_version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    parameter_version: Option<u32>,
     #[serde(default)]
     damping_changes: std::collections::BTreeMap<u64, [u8; 2]>,
     #[serde(default)]
@@ -218,7 +240,46 @@ fn bench_phase(scenario: Scenario, tick: u64) -> BenchPhase {
         stop,
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DrivingState {
+    Driving,
+    GaragePaused,
+}
+#[derive(Default)]
+struct GarageSample {
+    mapped: Input,
+    axes: Vec<(u16, i32, i32, i32)>,
+    buttons: Vec<u16>,
+    last_transition: String,
+}
+#[derive(Default)]
+struct TimingProgress {
+    furthest: f64,
+    valid_from: f64,
+}
+impl TimingProgress {
+    // Two timing gates in one 120 Hz tick indicate a discontinuous projection.
+    fn skipped_gate(before: f64, after: f64) -> bool {
+        let spacing = LENGTH / 8.;
+        ((after / spacing).floor() - (before / spacing).floor()).abs() > 1.
+    }
+    fn advance(&mut self, before: f64, after: f64, recovered: bool) -> Option<(f64, f64)> {
+        if recovered {
+            self.furthest = after;
+            self.valid_from = (after / LENGTH).ceil() * LENGTH;
+            return None;
+        }
+        let start = before.max(self.furthest);
+        self.furthest = self.furthest.max(after);
+        (after > start).then_some((start, after))
+    }
+}
 struct Session {
+    driving: DrivingState,
+    resume_armed: bool,
+    garage_sample: GarageSample,
+    simulation: Option<physics::Simulator>,
+    ghost_simulation: Option<physics::Simulator>,
     damping: [u8; 2],
     dead_degrees: u16,
     lock_degrees: u16,
@@ -237,6 +298,7 @@ struct Session {
     hash: blake3::Hasher,
     stream: Option<fs::File>,
     calls: u64,
+    submissions: u64,
     prev: Effect,
     armed: bool,
     done: bool,
@@ -248,6 +310,8 @@ struct Session {
     input: Input,
     previous: Car,
     laps: Vec<u64>,
+    timing: TimingProgress,
+    recovered: bool,
     sectors: Vec<u64>,
     detail: String,
     capture: Option<usb::Capture>,
@@ -257,7 +321,13 @@ struct Session {
 fn load(p: &Path) -> Result<Tape> {
     let t: Tape = serde_json::from_slice(&fs::read(p)?)?;
     ensure!(
-        t.version == 1
+        (t.version == 1
+            || (t.version == physics::PHYSICS_VERSION
+                && t.geometry_version == Some(physics::GEOMETRY_VERSION)
+                && t.parameter_version == Some(physics::PARAMETER_VERSION)
+                && t.physics
+                    .is_some_and(|c| [240, 480].contains(&c.chassis_hz)
+                        && [4, 8].contains(&c.rotational_steps))))
             && t.hz == HZ
             && !t.inputs.is_empty()
             && t.gain <= 100
@@ -273,7 +343,9 @@ fn load(p: &Path) -> Result<Tape> {
             && t.inputs.iter().all(|i| (-1.0..=1.).contains(&i.steer)
                 && (0.0..=1.).contains(&i.gas)
                 && (0.0..=1.).contains(&i.brake)
-                && (-1..=1).contains(&i.shift)),
+                && (-1..=1).contains(&i.shift)
+                && (0.0..=1.).contains(&i.clutch)
+                && (0.0..=1.).contains(&i.handbrake)),
         "incompatible or invalid recording"
     );
     Ok(t)
@@ -386,34 +458,75 @@ impl Session {
         } else {
             None
         };
-        let cancel = Arc::new(AtomicBool::new(false));
+        static CANCEL: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
+        let cancel = CANCEL
+            .get_or_init(|| Arc::new(AtomicBool::new(false)))
+            .clone();
+        static HANDLER: std::sync::OnceLock<std::result::Result<(), String>> =
+            std::sync::OnceLock::new();
         let c = cancel.clone();
-        ctrlc::set_handler(move || c.store(true, Ordering::Relaxed))?;
+        if let Err(e) = HANDLER.get_or_init(|| {
+            ctrlc::set_handler(move || c.store(true, Ordering::Relaxed)).map_err(|e| e.to_string())
+        }) {
+            anyhow::bail!("{e}");
+        }
         let gain = opts.gain;
         let solo = opts.solo;
         let track = opts.track;
         let scenario = opts.scenario;
         let armed = opts.backend != Backend::Trace;
         let pilot = auto || opts.pilot;
-        let ghost = opts
-            .ghost
-            .as_deref()
-            .map(load)
-            .transpose()?
-            .map(|t| (Car::new(t.track), t.inputs));
+        let mut ghost_simulation = None;
+        let ghost = opts.ghost.as_deref().map(load).transpose()?.map(|t| {
+            let mut car = Car::new(t.track);
+            if let Some(config) = t.physics.filter(|_| t.version == 2) {
+                let sim = physics::Simulator::new(t.track, config);
+                car.dynamics = Some(sim.state.clone());
+                ghost_simulation = Some(sim);
+            }
+            (car, t.inputs)
+        });
         ensure!(
             ghost.as_ref().is_none_or(|(c, _)| c.track == track),
             "ghost track mismatch"
         );
+        let config = if let Some(t) = &replay {
+            t.physics.filter(|_| t.version == 2)
+        } else if opts.legacy_physics {
+            None
+        } else {
+            Some(physics::Config {
+                vehicle: opts.vehicle,
+                differential: opts.differential,
+                road: opts.road_condition,
+                lead_car: opts.lead_car,
+                ..Default::default()
+            })
+        };
+        let simulation = config.map(|c| physics::Simulator::new(track, c));
+        let mut car = Car::new(track);
+        if let Some(sim) = &simulation {
+            car.dynamics = Some(sim.state.clone());
+        }
+        let previous = car.clone();
+        let paused = opts.garage;
         output.begin()?;
-        Ok(Self {
+        let mut session = Self {
+            driving: DrivingState::Driving,
+            resume_armed: false,
+            garage_sample: GarageSample::default(),
+            simulation,
+            ghost_simulation,
             damping: [100; 2],
             dead_degrees: 0,
             lock_degrees: 0,
             physical_degrees: 900,
-            car: Car::new(track),
+            car,
             opts,
             tape: Tape {
+                physics: config,
+                geometry_version: config.map(|_| physics::GEOMETRY_VERSION),
+                parameter_version: config.map(|_| physics::PARAMETER_VERSION),
                 damping_changes: replay
                     .as_ref()
                     .map(|t| t.damping_changes.clone())
@@ -424,7 +537,7 @@ impl Session {
                     .unwrap_or_default(),
                 gain,
                 solo,
-                version: 1,
+                version: if config.is_some() { 2 } else { 1 },
                 hz: HZ,
                 track,
                 scenario,
@@ -441,6 +554,7 @@ impl Session {
             hash: blake3::Hasher::new(),
             stream,
             calls: 0,
+            submissions: 0,
             prev: bench(0),
             armed,
             done: false,
@@ -450,25 +564,186 @@ impl Session {
             cancel,
             limit,
             input: Input::default(),
-            previous: Car::new(track),
+            previous,
             laps: vec![],
+            timing: Default::default(),
+            recovered: false,
             sectors: vec![],
             detail: String::new(),
             capture,
             captured_files: vec![],
             skipped: Default::default(),
-        })
+        };
+        if paused {
+            session.pause()?;
+        }
+        Ok(session)
     }
     fn disarm(&mut self) -> Result<()> {
+        self.resume_armed = false;
         self.armed = false;
-        let mut result = self.output.stop();
-        for output in &mut self.resistance {
-            let stopped = output.stop();
-            if result.is_ok() {
-                result = stopped;
+        self.shutdown_outputs(false)
+    }
+    fn shutdown_outputs(&mut self, pause: bool) -> Result<()> {
+        let mut errors = vec![];
+        for (n, output) in std::iter::once(&mut self.output)
+            .chain(self.resistance.iter_mut())
+            .enumerate()
+        {
+            let result = if pause {
+                output.pause()
+            } else {
+                output.disarm()
+            };
+            if let Err(e) = result {
+                errors.push(format!("force slot {n}: {e}"));
             }
         }
-        result
+        if let Some(aux) = &mut self.aux {
+            if let Err(e) = if pause { aux.pause() } else { aux.disarm() } {
+                errors.push(format!("aux: {e}"));
+            }
+        }
+        if !errors.is_empty() && pause {
+            for output in std::iter::once(&mut self.output).chain(self.resistance.iter_mut()) {
+                let _ = output.disarm();
+            }
+            if let Some(aux) = &mut self.aux {
+                let _ = aux.disarm();
+            }
+        }
+        ensure!(errors.is_empty(), "output shutdown: {}", errors.join("; "));
+        Ok(())
+    }
+    #[cfg_attr(not(feature = "visual"), allow(dead_code))]
+    fn rearm(&mut self) -> Result<()> {
+        ensure!(
+            self.driving == DrivingState::Driving,
+            "cannot arm garage output"
+        );
+        self.output.rearm()?;
+        for output in &mut self.resistance {
+            output.rearm()?;
+        }
+        if let Some(aux) = &mut self.aux {
+            aux.rearm()?;
+        }
+        self.last_send = None;
+        self.armed = true;
+        Ok(())
+    }
+    fn pause(&mut self) -> Result<()> {
+        if self.driving == DrivingState::GaragePaused {
+            return Ok(());
+        }
+        self.driving = DrivingState::GaragePaused;
+        self.previous = self.car.clone();
+        self.resume_armed = self.armed;
+        self.armed = false;
+        self.last_send = None;
+        self.last_phase = None;
+        if let Err(e) = self.shutdown_outputs(true) {
+            self.resume_armed = false;
+            return Err(e);
+        }
+        Ok(())
+    }
+    #[cfg_attr(not(feature = "visual"), allow(dead_code))]
+    fn resume(&mut self) -> Result<()> {
+        if self.driving == DrivingState::Driving {
+            return Ok(());
+        }
+        self.poll_garage(Input::default())?;
+        for n in 0..2 {
+            self.paddle_down[n] = self
+                .opts
+                .paddles
+                .get(n)
+                .is_some_and(|k| self.garage_sample.buttons.contains(k));
+        }
+        self.previous = self.car.clone();
+        self.last_send = None;
+        self.last_phase = None;
+        self.output.resume();
+        for output in &mut self.resistance {
+            output.resume();
+        }
+        if let Some(aux) = &mut self.aux {
+            aux.resume();
+        }
+        self.armed = self.resume_armed;
+        self.driving = DrivingState::Driving;
+        Ok(())
+    }
+    fn mapped_input(&self, keys: Input) -> Result<Input> {
+        let mut i = if let Some(w) = &self.wheel {
+            w.read(
+                self.opts.axes[..].try_into()?,
+                self.opts.invert[..].try_into()?,
+                self.calibration.as_ref(),
+            )?
+        } else {
+            keys
+        };
+        if self.wheel.is_some() {
+            if self.dead_degrees != 0 || self.lock_degrees != 0 {
+                let lock = if self.lock_degrees == 0 {
+                    self.physical_degrees
+                } else {
+                    self.lock_degrees
+                };
+                let half = f64::from(lock) / 2.;
+                let dead = f64::from(self.dead_degrees);
+                let degrees = i.steer.abs() * f64::from(self.physical_degrees) / 2.;
+                i.steer =
+                    i.steer.signum() * ((degrees - dead) / (half - dead).max(1.)).clamp(0., 1.);
+            }
+            for (axis, dest) in [
+                (self.opts.clutch_axis, &mut i.clutch),
+                (self.opts.handbrake_axis, &mut i.handbrake),
+            ] {
+                if let Some(code) = axis {
+                    let (_, a) = self
+                        .wheel
+                        .as_ref()
+                        .unwrap()
+                        .0
+                        .get_absinfo()?
+                        .find(|(k, _)| k.0 == code)
+                        .ok_or_else(|| anyhow::anyhow!("optional axis {code} missing"))?;
+                    ensure!(a.maximum() > a.minimum(), "invalid optional axis range");
+                    *dest = ((a.value() - a.minimum()) as f64 / (a.maximum() - a.minimum()) as f64)
+                        .clamp(0., 1.);
+                }
+            }
+        }
+        Ok(i)
+    }
+    fn poll_garage(&mut self, keys: Input) -> Result<()> {
+        self.garage_sample.mapped = self.mapped_input(keys)?;
+        if let Some(w) = &self.wheel {
+            self.garage_sample.axes =
+                w.0.get_absinfo()?
+                    .map(|(k, a)| (k.0, a.minimum(), a.maximum(), a.value()))
+                    .collect();
+            let held: Vec<_> = w.0.get_key_state()?.iter().map(|k| k.0).collect();
+            for id in held
+                .iter()
+                .filter(|id| !self.garage_sample.buttons.contains(id))
+            {
+                self.garage_sample.last_transition = format!("{id} pressed");
+            }
+            for id in self
+                .garage_sample
+                .buttons
+                .iter()
+                .filter(|id| !held.contains(id))
+            {
+                self.garage_sample.last_transition = format!("{id} released");
+            }
+            self.garage_sample.buttons = held;
+        }
+        Ok(())
     }
     fn step(&mut self, keys: Input) -> Result<()> {
         if self.done {
@@ -478,6 +753,14 @@ impl Session {
             self.disarm()?;
             self.done = true;
             self.detail = "interrupted".into();
+            return Ok(());
+        }
+        if self.driving == DrivingState::GaragePaused {
+            if let Err(e) = self.poll_garage(keys) {
+                let _ = self.disarm();
+                self.done = true;
+                return Err(e);
+            }
             return Ok(());
         }
         let tick = self.car.tick;
@@ -492,31 +775,9 @@ impl Session {
             t[tick as usize]
         } else if self.pilot {
             self.car.pilot()
-        } else if let Some(w) = &self.wheel {
-            w.read(
-                self.opts.axes[..].try_into()?,
-                self.opts.invert[..].try_into()?,
-                self.calibration.as_ref(),
-            )?
         } else {
-            keys
+            self.mapped_input(keys)?
         };
-        if (self.dead_degrees != 0 || self.lock_degrees != 0)
-            && self.wheel.is_some()
-            && !self.pilot
-            && self.replay.is_none()
-        {
-            let lock = if self.lock_degrees == 0 {
-                self.physical_degrees
-            } else {
-                self.lock_degrees
-            };
-            let half = f64::from(lock) / 2.;
-            let dead = f64::from(self.dead_degrees);
-            let degrees = self.input.steer.abs() * f64::from(self.physical_degrees) / 2.;
-            self.input.steer =
-                self.input.steer.signum() * ((degrees - dead) / (half - dead)).clamp(0., 1.);
-        }
         if !self.pilot && self.replay.is_none() {
             if let Some(w) = &self.wheel {
                 if self.opts.paddles.len() == 2 {
@@ -540,7 +801,16 @@ impl Session {
         }
         self.previous = self.car.clone();
         let last = self.car.s;
-        let road = self.car.step(self.input);
+        self.recovered = self
+            .simulation
+            .as_ref()
+            .is_some_and(|s| s.recovery_pending());
+        let road = if let Some(sim) = &mut self.simulation {
+            sim.tick(&mut self.car, self.input)
+        } else {
+            self.car.step(self.input)
+        };
+        self.recovered |= TimingProgress::skipped_gate(last, self.car.s);
         let mut e = match self.opts.scenario {
             Scenario::Lap => road,
             Scenario::Lifecycle | Scenario::SpringGain | Scenario::SignedBoundaries => {
@@ -580,17 +850,25 @@ impl Session {
         if self.opts.solo.is_some_and(|k| k != e.kind) {
             e.gain = 0;
         }
-        if self.car.track.segment(last) != self.car.track.segment(self.car.s)
-            || (self.car.track.open_lane() && last < LENGTH && self.car.s >= LENGTH)
-        {
-            self.sectors.push(self.car.tick)
-        }
-        if (last / LENGTH).floor() != (self.car.s / LENGTH).floor() {
-            self.laps.push(self.car.tick)
+        if let Some((start, end)) = self.timing.advance(last, self.car.s, self.recovered) {
+            let finish = (end / LENGTH).floor() * LENGTH;
+            let crossed = start < finish && finish >= self.timing.valid_from + LENGTH;
+            if self.car.track.segment(start) != self.car.track.segment(end)
+                || (self.car.track.open_lane() && crossed)
+            {
+                self.sectors.push(self.car.tick);
+            }
+            if crossed {
+                self.laps.push(self.car.tick);
+            }
         }
         if let Some((g, inputs)) = &mut self.ghost {
             if let Some(i) = inputs.get(tick as usize) {
-                g.step(*i);
+                if let Some(sim) = &mut self.ghost_simulation {
+                    sim.tick(g, *i);
+                } else {
+                    g.step(*i);
+                }
             }
         }
         let sign_pair = if self.opts.scenario == Scenario::Signs {
@@ -682,16 +960,19 @@ impl Session {
                         if cmd.stop {
                             self.output.stop()?
                         } else {
+                            self.submissions += 1;
                             self.output.play(e, sign_pair, cmd.playback)?;
                         }
                         self.calls += 1;
                         self.last_phase = Some(cmd.index);
                     }
                 } else {
+                    self.submissions += 1;
                     self.output.apply(e, sign_pair)?;
                     self.calls += 1;
                 }
                 for (out, condition) in self.resistance.iter_mut().zip(&conditions) {
+                    self.submissions += 1;
                     out.apply(*condition, [false; 2])?;
                     self.calls += 1;
                 }
@@ -700,7 +981,11 @@ impl Session {
         }
         if self.car.tick % 12 == 0 {
             if let Some(a) = &mut self.aux {
-                a.update(self.car.gear, self.car.speed)?
+                if let Some(d) = &self.car.dynamics {
+                    a.update_rpm(d.gear, d.engine_omega * 60. / std::f64::consts::TAU)?;
+                } else {
+                    a.update(self.car.gear, self.car.speed)?;
+                }
             }
         }
         if let Some(f) = self.stream.as_mut().filter(|_| self.opts.telemetry) {
@@ -711,7 +996,7 @@ impl Session {
                     .collect();
                 serde_json::json!({"tick":self.car.tick,"distance_m":self.car.metres,"channels":values})
             } else {
-                serde_json::json!({"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"accepted_batches":self.calls,"alignment_clipped":self.car.alignment_clipped})
+                serde_json::json!({"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":self.submissions,"accepted_batches":self.calls,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":self.car.alignment_clipped})
             };
             serde_json::to_writer(&mut *f, &frame)?;
             writeln!(f)?
@@ -970,7 +1255,7 @@ mod bench_tests {
     fn pid_reports_cover_order_gain_two_axes_repeats_and_reuse() -> Result<()> {
         let (sender, peer) = UnixDatagram::pair()?;
         let fd: OwnedFd = sender.into();
-        let mut output = Output::Pid(fd.into(), 0, 0);
+        let mut output = Output::from_pid_transport(fd.into());
         let read = || -> Result<Vec<u8>> {
             let mut b = [0u8; 32];
             let n = peer.recv(&mut b)?;
@@ -1037,3 +1322,6 @@ mod bench_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod session_tests;

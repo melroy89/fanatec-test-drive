@@ -92,7 +92,8 @@ pub fn snapshot(root: &Path) -> Garage {
 pub struct Aux {
     leds: Vec<(PathBuf, String, u32)>,
     display: Option<PathBuf>,
-    prev: Option<(u8, usize)>,
+    prev: Option<(String, usize)>,
+    feedback: crate::device::FeedbackState,
 }
 impl Aux {
     pub fn open(event: &Path, leds: bool, display: bool) -> Result<Self> {
@@ -117,24 +118,124 @@ impl Aux {
             leds: lights,
             display,
             prev: None,
+            feedback: crate::device::FeedbackState::new(),
         })
     }
+    pub fn counters(&self) -> crate::device::FeedbackCounters {
+        self.feedback.counters
+    }
     pub fn update(&mut self, gear: u8, speed: f64) -> Result<()> {
-        let lit = (((speed / (gear as f64 * 7.)).clamp(0., 1.)) * self.leds.len() as f64).round()
-            as usize;
-        if self.prev == Some((gear, lit)) {
+        let ratio = if gear == 0 {
+            0.
+        } else {
+            speed / (f64::from(gear) * 7.)
+        };
+        let bounded = if ratio.is_finite() {
+            ratio.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.update_values(
+            if gear == 0 {
+                "N".into()
+            } else {
+                gear.to_string()
+            },
+            (bounded * self.leds.len() as f64).round() as usize,
+            ratio != bounded,
+        )
+    }
+    pub fn update_rpm(&mut self, gear: i8, rpm: f64) -> Result<()> {
+        let ratio = rpm / 7000.;
+        let bounded = if ratio.is_finite() {
+            ratio.clamp(0., 1.)
+        } else {
+            0.
+        };
+        self.update_values(
+            match gear {
+                -1 => "R".into(),
+                0 => "N".into(),
+                g => g.to_string(),
+            },
+            (bounded * self.leds.len() as f64).round() as usize,
+            ratio != bounded,
+        )
+    }
+    fn update_values(&mut self, gear: String, lit: usize, clipped: bool) -> Result<()> {
+        self.feedback.counters.requested += 1;
+        if self.feedback.paused || !self.feedback.armed {
             return Ok(());
         }
-        for (i, (p, _, max)) in self.leds.iter().enumerate() {
-            fs::write(p, if i < lit { *max } else { 0 }.to_string())?
+        self.feedback.counters.limited += 1;
+        if clipped {
+            self.feedback.counters.clipped += 1;
         }
-        if let Some(p) = &self.display {
-            fs::write(p, gear.to_string())?
+        if self
+            .prev
+            .as_ref()
+            .is_some_and(|(g, l)| *g == gear && *l == lit)
+        {
+            return Ok(());
         }
+        self.feedback.counters.submitted += 1;
+        let mut errors = vec![];
+        for (i, (path, _, max)) in self.leds.iter().enumerate() {
+            if let Err(e) = fs::write(path, if i < lit { *max } else { 0 }.to_string()) {
+                errors.push(e.to_string());
+            }
+        }
+        if let Some(path) = &self.display {
+            if let Err(e) = fs::write(path, &gear) {
+                errors.push(e.to_string());
+            }
+        }
+        ensure!(errors.is_empty(), "auxiliary update: {}", errors.join("; "));
+        self.feedback.counters.accepted += 1;
         self.prev = Some((gear, lit));
         Ok(())
     }
+    /// Clear active driving indicators, preserving original values for final restoration.
+    pub fn stop(&mut self) -> Result<()> {
+        self.feedback.counters.stops += 1;
+        self.prev = None;
+        let mut errors = vec![];
+        for (path, _, _) in &self.leds {
+            if let Err(e) = fs::write(path, b"0") {
+                errors.push(e.to_string());
+            }
+        }
+        if let Some(path) = &self.display {
+            if let Err(e) = fs::write(path, b" ") {
+                errors.push(e.to_string());
+            }
+        }
+        ensure!(errors.is_empty(), "auxiliary stop: {}", errors.join("; "));
+        Ok(())
+    }
+    pub fn pause(&mut self) -> Result<()> {
+        if self.feedback.pause() {
+            if let Err(e) = self.stop() {
+                self.feedback.disarm();
+                return Err(e);
+            }
+        }
+        Ok(())
+    }
+    pub fn resume(&mut self) {
+        self.feedback.resume();
+    }
+    pub fn disarm(&mut self) -> Result<()> {
+        self.feedback.disarm();
+        self.stop()
+    }
+    pub fn rearm(&mut self) -> Result<()> {
+        ensure!(!self.feedback.paused, "cannot arm paused auxiliaries");
+        self.feedback.armed = true;
+        Ok(())
+    }
     pub fn restore(&mut self) -> Result<()> {
+        self.prev = None;
         let mut errors = vec![];
         for (p, v, _) in &self.leds {
             if let Err(e) = fs::write(p, v) {
@@ -195,4 +296,52 @@ pub fn bounds(name: &str) -> Option<(i32, i32, i32)> {
         "ACP" => (1, 4, 1),
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+    fn fixture() -> (Aux, PathBuf) {
+        let path = std::env::temp_dir().join(format!("ftd-aux-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("led"), "3").unwrap();
+        fs::write(path.join("gear"), " ").unwrap();
+        (
+            Aux {
+                leds: vec![(path.join("led"), "3".into(), 10)],
+                display: Some(path.join("gear")),
+                prev: None,
+                feedback: crate::device::FeedbackState::new(),
+            },
+            path,
+        )
+    }
+    #[test]
+    fn neutral_pause_resume_disarm_and_final_restore() {
+        let (mut aux, path) = fixture();
+        aux.update(0, 20.).unwrap();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "0");
+        assert_eq!(fs::read_to_string(path.join("gear")).unwrap(), "N");
+        aux.update_rpm(1, 7000.).unwrap();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "10");
+        aux.pause().unwrap();
+        aux.update_rpm(2, 7000.).unwrap();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "0");
+        aux.resume();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "0");
+        aux.update_rpm(2, 7000.).unwrap();
+        aux.disarm().unwrap();
+        aux.resume();
+        aux.update_rpm(3, 7000.).unwrap();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "0");
+        let c = aux.counters();
+        assert_eq!(
+            (c.requested, c.limited, c.submitted, c.accepted),
+            (5, 3, 3, 3)
+        );
+        aux.restore().unwrap();
+        assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "3");
+        drop(aux);
+        fs::remove_dir_all(path).unwrap();
+    }
 }

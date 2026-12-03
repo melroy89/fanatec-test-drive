@@ -1,0 +1,115 @@
+# Vehicle physics
+
+`drive-sim` owns the simulation clock and Rapier world. Bevy and the headless
+runner call `Simulator::tick`; rendering never advances a separate physics world.
+Version-1 recordings retain `Car::step`, the original centreline integrator.
+Version-2 tapes identify their physics, geometry, parameters and configuration.
+
+## Frames and signs
+
+| Quantity | Convention |
+| --- | --- |
+| Vehicle frame | Right-handed ISO: +X forward, +Y left, +Z up; origin at the sprung chassis centre of mass. Metres, kilograms, seconds and radians internally. |
+| Engine and Bevy frame | Right-handed, +X right, +Y up, −Z nominal forward. The adapter is `C(x,y,z) = (−y,z,−x)`; its inverse is `Cᵀ(X,Y,Z) = (−Z,−X,Y)`. |
+| Positions | `transforms::world_point` applies the basis change and chassis pose, including translation. |
+| Directions, forces, free torques | `transforms::world_direction` changes basis and applies chassis rotation, without translation. A rotation changes basis as `C R Cᵀ`. |
+| Rotation signs | Positive yaw turns left; positive roll raises the left side; positive pitch lowers the nose. A display labelled *nose-up pitch* must negate internal pitch. |
+| Steering | Positive physical steering points the wheels left. Recorded driver input remains positive for driver-right; `physical_steer` converts at the input boundary. |
+| Contact frame | Surface normal `n` points out of the contacted surface. Project steered wheel-forward into its tangent plane to obtain unit `t`; wheel-left is `l = n × t`. Force on the vehicle is `Fx·t + Fy·l + Fz·n`; positive aligning moment is about `n`. |
+| Surface velocity | `road_velocity` is world-space velocity of the queried surface **at the hit point**. Fixed surfaces return exactly zero. A moving body gives `v_COM + ω × (p − p_COM)`, from the same substep snapshot. A ray hit records this velocity even if the tyre has not reached the surface. No hit resets it to zero. |
+| Slip and spin | Subtract surface velocity before projecting contact-point velocity. Positive wheel spin means forward rolling: `Rω = Vlong`. Positive forward-running slip angle means leftward patch velocity and a restoring rightward force. Reverse preserves signed wheel speed and longitudinal slip; slip-angle reporting uses `atan2(Vleft, max(abs(Vlong), 0.1))`. |
+
+Use the shared `transforms` module for vehicle/engine conversions. The existing
+course coordinates and compatibility HUD fields (`s`, `x`, `yaw`, `lateral`) retain
+their legacy station and driver-right meanings; they do not integrate the chassis.
+The visual model's authoring correction belongs at its scene root. Wheel controls
+and old tapes retain their input signs.
+
+## Colliders and wheel footprints
+
+Each simulated car has one compound convex chassis collider, with a chamfered
+underside, and **zero wheel colliders**. Wheel support uses queries with
+`QueryFilter::exclude_collider(chassis_collider)`, including when the query starts
+inside the chassis. The second physical car uses the same rule with its own
+collider handle. Cones are separate movable rigid bodies; the replay ghost has no
+collider.
+
+Each tyre queries five points in a fixed order: centre, ±0.08 m longitudinally and
+±0.11 m laterally. The nearest support along suspension-down wins, so a tread edge
+can detect a raised kerb even while the centre ray remains over asphalt. Equal
+hit depths use collider insertion handles as a tie-break; equal sample depths
+retain sample order. This is a finite-width support envelope, not a distributed
+contact-pressure solver. Normal force is zero without tyre penetration even when
+a longer suspension ray sees a surface ahead.
+
+`RoadMesh` uses shared stations with `step = LENGTH / STATIONS`, shared lateral
+bands and shared heights. The complete mesh is welded **before** creating its
+single collider with `MERGE_DUPLICATE_VERTICES | FIX_INTERNAL_EDGES`. There are no
+independently welded collision chunks. The closed-course seam uses the exact
+first station. Rail sections are welded closed volumes with inner/outer walls,
+shared joints and end caps, so impacts work from either side. Kerb tops are 0.09 m
+above the datum versus 0.05 m asphalt: the intentional 0.04 m step is retained,
+including lateral and longitudinal vertical faces.
+
+## Tick and force order
+
+The default 120 Hz gameplay tick performs exactly two 1/240 s world steps. The
+480 Hz comparison configuration performs four. `VehicleState::substeps` counts
+main-chassis steps once per world step, independently of whether a lead car is
+present. Recovery preserves this counter and the gameplay clock.
+
+For each chassis substep:
+
+1. Freeze body poses, velocities and the starting suspension state. Query all tyre
+   footprints against that world snapshot; surface velocity includes rotation.
+2. Evaluate suspension loads, combined longitudinal/lateral brush forces,
+   aligning moments and aerodynamic forces. Accumulate forces in fixed corner
+   order (front-left, front-right, rear-left, rear-right), then aerodynamic order.
+   Unsprung vertical support and sprung-body support are accounted separately.
+3. Perform four semi-implicit rotational microsteps for the engine, clutch,
+   reflected shafts and wheels, holding outer-step tyre reaction torques fixed.
+   Clutch impulse is bounded by capacity and shaft-speed equalisation; braking
+   impulses stop at zero wheel speed. Eight microsteps are available for comparison.
+4. Clear Rapier's persistent user-force **and** user-torque accumulators for each
+   chassis. Apply each force at its physical world point and each free torque
+   once. Assemble both cars before advancing the shared world once. Rapier owns
+   sprung-body gravity; unsprung vertical equations include unsprung weight.
+5. Step Rapier with the pinned solver settings, then capture body and wheel state.
+   Presentation interpolates snapshots; it never feeds interpolated state back
+   into physics.
+
+Rapier is pinned in Cargo.lock with enhanced determinism and without parallel
+solving. Body/collider insertion order, query ties and force order are fixed.
+Canonical state and requested-effect replay comparisons target the same host and
+binary; cross-platform bit identity is not assumed.
+
+Track projection is observational. It always updates `car.s`; it does not clamp
+world position or reject displacements over 20 m. Closed-course projection chooses
+the lap winding nearest the previous station, including reverse seam crossings.
+`recover(s)` explicitly selects its requested station and lap winding on the next
+tick, rather than interpreting a teleport as ordinary seam traversal. Distances
+over half a lap are inherently ambiguous without an explicit recovery station.
+Projection alone does not establish that an ordered timing gate was crossed.
+
+## Checks and qualification boundary
+
+```sh
+cargo test --release -p drive-sim --locked
+cargo test --release --workspace --locked --no-default-features
+```
+
+Transform tests check the signed-permutation matrix exactly, both round trips,
+cross products, off-centre moments, point/direction translation, steering,
+banked contact frames and roll/pitch signs. Boundary tests cover lead-car counter
+ownership, recovery and lap winding, large projection changes, finite-width and
+longitudinal tyre sampling, kerb lips, and moving-surface velocity before contact.
+World tests cover diagonal/station/seam normals, direct/glancing rail impacts,
+airborne wheels, slope hold/release and two dynamic chassis. Handling and
+qualification tests cover load transfer, bump decay, 32 m mirrored turns, rest,
+split-grip differential behaviour, heating, integration comparisons and optimized
+two-car tick timing.
+
+The suspension, brush/thermal tyre and powertrain coefficients are initial model
+parameters. Passing these focused checks does not qualify every Stage C–G
+manoeuvre, presentation frame rate or physical Fanatec force. Human feedback and
+hardware acceptance remain separate from simulation and requested-effect traces.

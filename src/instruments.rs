@@ -7,16 +7,32 @@ use std::collections::VecDeque;
 
 #[derive(Default)]
 struct LapClock {
+    progress: TimingProgress,
     splits: Vec<f64>,
     best: Vec<f64>,
     start: f64,
 }
 impl LapClock {
     fn advance(&mut self, before: f64, after: f64, tick: u64) {
-        for marker in before.floor() as u64 + 1..=after.floor() as u64 {
+        if TimingProgress::skipped_gate(before, after) {
+            self.progress.advance(before, after, true);
+            self.splits.clear();
+            self.start = tick as f64 * DT;
+            return;
+        }
+        let Some((start, end)) = self.progress.advance(before, after, false) else {
+            return;
+        };
+        for marker in start.floor() as i64 + 1..=end.floor() as i64 {
             let time = (tick as f64 - 1. + (marker as f64 - before) / (after - before)) * DT;
+            if (marker as f64) <= self.progress.valid_from {
+                if marker as f64 == self.progress.valid_from {
+                    self.start = time;
+                }
+                continue;
+            }
             self.splits.push(time - self.start);
-            if marker % LENGTH as u64 == 0 {
+            if marker % LENGTH as i64 == 0 {
                 if self.best.is_empty() || self.splits.last() < self.best.last() {
                     self.best.clone_from(&self.splits);
                 }
@@ -26,6 +42,11 @@ impl LapClock {
         }
     }
     fn delta(&self, position: f64, tick: u64) -> Option<f64> {
+        if position < self.progress.valid_from
+            || (position / LENGTH).floor() < (self.progress.furthest / LENGTH).floor()
+        {
+            return None;
+        }
         let local = position.rem_euclid(LENGTH);
         let marker = local.floor() as usize;
         let left = if marker == 0 {
@@ -67,9 +88,17 @@ impl Instruments {
         if let Some((car, inputs)) = &session.ghost {
             let mut reference = car.clone();
             let mut clock = LapClock::default();
+            let mut simulation = session
+                .ghost_simulation
+                .as_ref()
+                .map(|s| physics::Simulator::new(car.track, s.config));
             for input in inputs {
                 let before = reference.s;
-                reference.step(*input);
+                if let Some(sim) = &mut simulation {
+                    sim.tick(&mut reference, *input);
+                } else {
+                    reference.step(*input);
+                }
                 clock.advance(before, reference.s, reference.tick);
             }
             result.clock.best = clock.best;
@@ -77,13 +106,20 @@ impl Instruments {
         result
     }
     pub(super) fn restart(&mut self) {
+        self.clock.progress = Default::default();
         self.clock.start = 0.;
         self.clock.splits.clear();
         self.samples.clear();
         self.limited = 0;
     }
     pub(super) fn record(&mut self, s: &Session) {
-        self.clock.advance(s.previous.s, s.car.s, s.car.tick);
+        if s.recovered {
+            self.clock.progress.advance(s.previous.s, s.car.s, true);
+            self.clock.start = s.car.tick as f64 * DT;
+            self.clock.splits.clear();
+        } else {
+            self.clock.advance(s.previous.s, s.car.s, s.car.tick);
+        }
         if s.opts.scenario == Scenario::Lap
             && s.prev.kind == 1
             && s.prev.gain > 0
@@ -215,6 +251,23 @@ pub(super) fn graph(
 mod tests {
     use super::*;
     #[test]
+    fn reverse_recrossing_does_not_duplicate_a_split_or_start_a_lap() {
+        let mut clock = LapClock::default();
+        for (tick, (before, after)) in [(0., -0.5), (-0.5, 1.2), (1.2, 0.8), (0.8, 2.)]
+            .into_iter()
+            .enumerate()
+        {
+            clock.advance(before, after, tick as u64 + 1);
+        }
+        assert_eq!(clock.start, 0.);
+        assert_eq!(clock.splits.len(), 2);
+        for n in 3..=480 {
+            clock.advance((n - 1) as f64, n as f64, n + 2);
+        }
+        assert_eq!(clock.best.len(), 480);
+        assert!(clock.delta(479.9, 484).is_none());
+    }
+    #[test]
     fn delta_compares_equal_positions_and_resets_at_finish() {
         let mut c = LapClock::default();
         for n in 1..=480 {
@@ -277,9 +330,13 @@ pub(super) fn setup_map(
             let centre = (origin + *p * scale).round().as_ivec2();
             for dy in -radius..=radius {
                 for dx in -radius..=radius {
-                    if dx * dx + dy * dy <= radius * radius {
-                        let i =
-                            4 * ((centre.y + dy) as u32 * SIZE + (centre.x + dx) as u32) as usize;
+                    let x = centre.x.saturating_add(dx);
+                    let y = centre.y.saturating_add(dy);
+                    if dx * dx + dy * dy <= radius * radius
+                        && (0..SIZE as i32).contains(&x)
+                        && (0..SIZE as i32).contains(&y)
+                    {
+                        let i = 4 * (y as usize * SIZE as usize + x as usize);
                         data[i..i + 4].copy_from_slice(&color);
                     }
                 }

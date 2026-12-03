@@ -8,6 +8,8 @@ struct Vehicle;
 #[derive(Component)]
 struct Ghost;
 #[derive(Component)]
+struct WorldObject(usize, bool);
+#[derive(Component)]
 struct Hud;
 #[derive(Component)]
 struct Speed;
@@ -20,7 +22,8 @@ struct FrameStats(Vec<f32>);
 #[derive(Resource, Default)]
 pub(super) struct View {
     settings: Option<drive_settings::Settings>,
-    bonnet: bool,
+    camera_mode: u8,
+    fixed_pose: Option<Transform>,
     focus_disarmed: bool,
     pub(super) engineering: bool,
     pub(super) garage: bool,
@@ -120,6 +123,7 @@ pub fn run(mut s: Session) -> anyhow::Result<()> {
                 light_sky,
                 tag_wheels,
                 animate_wheels,
+                draw_objects,
                 instruments::update_map,
             ),
         )
@@ -237,6 +241,7 @@ fn setup(
         let at = 182. + n as f64 * 3.5;
         let x = if n % 2 == 0 { -2.7 } else { 2.7 };
         c.spawn((
+            WorldObject(n, false),
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("cone.glb"))),
             Transform::from_translation(pos(t, at, x, 0.06)),
         ));
@@ -275,6 +280,13 @@ fn setup(
         c.spawn((
             Ghost,
             WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/ghost.glb"))),
+            Transform::default(),
+        ));
+    }
+    if s.simulation.as_ref().is_some_and(|s| s.lead.is_some()) {
+        c.spawn((
+            WorldObject(s.simulation.as_ref().unwrap().cones.len(), true),
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/concept.glb"))),
             Transform::default(),
         ));
     }
@@ -373,18 +385,43 @@ fn light_sky(
     c.remove_resource::<Panorama>();
 }
 #[derive(Component)]
-enum WheelAnimation {
-    Steering(Quat),
-    Rolling,
+struct WheelAnimation {
+    owner: Option<usize>,
+    corner: usize,
+    rolling: bool,
+    rest: Transform,
 }
-fn tag_wheels(mut c: Commands, parts: Query<(Entity, &Name, &Transform), Added<Name>>) {
+fn tag_wheels(
+    mut c: Commands,
+    parts: Query<(Entity, &Name, &Transform), Added<Name>>,
+    parents: Query<&ChildOf>,
+    players: Query<(), With<Vehicle>>,
+    objects: Query<&WorldObject>,
+) {
     for (entity, name, tr) in &parts {
-        let animation = match name.as_str() {
-            "WheelFrontL" | "WheelFrontR" => WheelAnimation::Steering(tr.rotation),
-            name if name.starts_with("Rolling Wheel") => WheelAnimation::Rolling,
+        let rolling = name.starts_with("Rolling ");
+        let name = name.strip_prefix("Rolling ").unwrap_or(name.as_str());
+        let corner = match name {
+            "WheelFrontL" => 0,
+            "WheelFrontR" => 1,
+            "WheelRearL" => 2,
+            "WheelRearR" => 3,
             _ => continue,
         };
-        c.entity(entity).insert(animation);
+        let owner = parents.iter_ancestors(entity).find_map(|e| {
+            if players.contains(e) {
+                Some(None)
+            } else {
+                objects.get(e).ok().filter(|o| o.1).map(|o| Some(o.0))
+            }
+        });
+        let Some(owner) = owner else { continue };
+        c.entity(entity).insert(WheelAnimation {
+            owner,
+            corner,
+            rolling,
+            rest: *tr,
+        });
     }
 }
 fn animate_wheels(
@@ -392,16 +429,44 @@ fn animate_wheels(
     time: Res<Time<Fixed>>,
     mut wheels: Query<(&WheelAnimation, &mut Transform)>,
 ) {
-    let alpha = time.overstep_fraction() as f64;
-    let metres = s.previous.metres + (s.car.metres - s.previous.metres) * alpha;
+    let alpha = if s.driving == DrivingState::GaragePaused {
+        1.
+    } else {
+        time.overstep_fraction() as f64
+    };
     for (part, mut tr) in &mut wheels {
-        tr.rotation = match part {
-            // The authored chassis uses Z up and its axle runs along local X.
-            WheelAnimation::Steering(rest) => {
-                Quat::from_rotation_z(-s.input.steer as f32 * 0.48) * *rest
+        if let Some(d) = &s.car.dynamics {
+            let corner = |state: &physics::VehicleState| match part.owner {
+                Some(index) => Some(state.objects.get(index)?.wheels?[part.corner]),
+                None => Some(state.wheels[part.corner]),
+            };
+            let Some(w) = corner(d) else { continue };
+            let previous = s.previous.dynamics.as_ref().and_then(corner).unwrap_or(w);
+            if part.rolling {
+                tr.rotation = part.rest.rotation
+                    * Quat::from_rotation_x(
+                        (previous.spin + (w.spin - previous.spin) * alpha) as f32,
+                    );
+            } else {
+                tr.rotation = Quat::from_rotation_z(
+                    (previous.steer + (w.steer - previous.steer) * alpha) as f32,
+                ) * part.rest.rotation;
+                let [forward, left, height] = physics::ANCHORS[part.corner];
+                let length = previous.length + (w.length - previous.length) * alpha;
+                // BodyUnderside's authored basis is +X left, -Y forward, +Z up.
+                tr.translation = Vec3::new(
+                    left as f32,
+                    -forward as f32,
+                    (0.629 + height - length) as f32,
+                );
+                tr.scale = part.rest.scale * (physics::R as f32 / 0.385);
             }
-            WheelAnimation::Rolling => Quat::from_rotation_x((metres / 0.385) as f32),
-        };
+        } else if part.rolling {
+            let metres = s.previous.metres + (s.car.metres - s.previous.metres) * alpha;
+            tr.rotation = Quat::from_rotation_x((metres / 0.385) as f32);
+        } else if part.corner < 2 {
+            tr.rotation = Quat::from_rotation_z(-s.input.steer as f32 * 0.48) * part.rest.rotation;
+        }
     }
 }
 fn drive(
@@ -411,27 +476,32 @@ fn drive(
     keys: Res<ButtonInput<KeyCode>>,
     w: Query<&Window, With<PrimaryWindow>>,
 ) {
-    if s.armed && !w.single().is_ok_and(|w| w.focused) {
-        // Wait for the first focus before sending. Losing focus during playback disarms.
-        if s.last_send.is_some() {
-            view.focus_disarmed = true;
-            if let Err(e) = s.disarm() {
-                s.detail = e.to_string();
-                s.done = true;
-            }
+    if !w.single().is_ok_and(|w| w.focused) && (s.armed || s.resume_armed) {
+        view.focus_disarmed = true;
+        if let Err(e) = s.disarm() {
+            s.detail = e.to_string();
+            s.done = true;
         }
         return;
     }
-    if view.wizard.is_some() || view.binding.is_some() {
+    // Update owns garage transitions. Skip any catch-up ticks on the opening frame.
+    if keys.just_pressed(KeyCode::KeyG) && s.driving != DrivingState::GaragePaused {
         return;
     }
-    let key = |k| u8::from(!view.garage && keys.pressed(k)) as f64;
+    let key = |k| u8::from(keys.pressed(k)) as f64;
     let i = Input {
         steer: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
         gas: key(KeyCode::ArrowUp),
         brake: key(KeyCode::ArrowDown),
-        shift: 0,
+        ..Default::default()
     };
+    if s.driving == DrivingState::GaragePaused {
+        if let Err(e) = s.step(i) {
+            s.detail = e.to_string();
+            s.done = true;
+        }
+        return;
+    }
     let before = s.car.tick;
     if let Err(e) = s.step(i) {
         s.detail = e.to_string();
@@ -460,8 +530,16 @@ fn controls(
     next: NonSend<std::rc::Rc<std::cell::RefCell<Option<std::process::Command>>>>,
     window: Query<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
+    mut fixed: ResMut<Time<Fixed>>,
 ) {
     let pressed = |key| k.just_pressed(key) || menu.clicked == Some(key);
+    if !window.single().is_ok_and(|w| w.focused) && (s.armed || s.resume_armed) {
+        v.focus_disarmed = true;
+        if let Err(e) = s.disarm() {
+            s.detail = e.to_string();
+            s.done = true;
+        }
+    }
     if player_finished_lane(&s) {
         if pressed(KeyCode::Escape) || pressed(KeyCode::Enter) {
             exit.write(AppExit::Success);
@@ -474,15 +552,28 @@ fn controls(
         && pressed(KeyCode::Enter)
         && window.single().is_ok_and(|w| w.focused)
     {
-        s.last_send = None;
-        s.armed = true;
+        if let Err(e) = s.rearm() {
+            s.detail = e.to_string();
+            s.done = true;
+        }
         v.focus_disarmed = false;
     }
     if pressed(KeyCode::KeyG) {
         v.garage = !v.garage;
         if v.garage {
+            if let Err(e) = s.pause() {
+                s.detail = e.to_string();
+            }
             v.settings = Some(drive_settings::Settings::new(&s));
             v.inventory = inventory(&s);
+        } else {
+            if let Err(e) = s.resume() {
+                let _ = s.disarm();
+                s.detail = e.to_string();
+                s.done = true;
+            }
+            let elapsed = fixed.overstep();
+            fixed.discard_overstep(elapsed);
         }
     }
     if v.garage && v.wizard.is_none() && v.binding.is_none() {
@@ -689,7 +780,8 @@ fn controls(
         v.engineering = !v.engineering
     }
     if pressed(KeyCode::KeyC) {
-        v.bonnet = !v.bonnet
+        v.camera_mode = (v.camera_mode + 1) % 3;
+        v.fixed_pose = None;
     }
     if pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
         v.focus_disarmed = false;
@@ -699,6 +791,14 @@ fn controls(
         } else {
             instruments.restart();
             s.car = Car::new(s.opts.track);
+            let track = s.opts.track;
+            if let Some(sim) = &mut s.simulation {
+                let config = sim.config;
+                *sim = physics::Simulator::new(track, config);
+            }
+            if let Some(sim) = &s.simulation {
+                s.car.dynamics = Some(sim.state.clone());
+            }
             s.previous = s.car.clone();
             s.hash = blake3::Hasher::new();
             s.tape.inputs.clear();
@@ -708,9 +808,13 @@ fn controls(
             s.tape.damping_changes.insert(0, damping);
             s.tape.gain = s.opts.gain;
             s.tape.solo = s.opts.solo;
+            s.timing = Default::default();
             s.laps.clear();
             s.sectors.clear();
             s.calls = 0;
+            if let Some(sim) = &mut s.ghost_simulation {
+                *sim = physics::Simulator::new(sim.track(), sim.config);
+            }
             if let Some((g, _)) = &mut s.ghost {
                 *g = Car::new(g.track)
             }
@@ -750,13 +854,67 @@ fn close(
         }
     }
 }
+fn draw_objects(
+    s: NonSend<Session>,
+    time: Res<Time<Fixed>>,
+    mut objects: Query<(&WorldObject, &mut Transform)>,
+) {
+    let Some(state) = &s.car.dynamics else {
+        return;
+    };
+    let alpha = if s.driving == DrivingState::GaragePaused {
+        1.
+    } else {
+        time.overstep_fraction()
+    };
+    for (object, mut tr) in &mut objects {
+        let Some(now) = state.objects.get(object.0) else {
+            continue;
+        };
+        let prev = s
+            .previous
+            .dynamics
+            .as_ref()
+            .and_then(|d| d.objects.get(object.0))
+            .unwrap_or(now);
+        let vec = |v: [f64; 3]| Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        let quat =
+            |q: [f64; 4]| Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
+        let q = quat(prev.orientation).slerp(quat(now.orientation), alpha);
+        tr.translation = vec(prev.position).lerp(vec(now.position), alpha)
+            - q * Vec3::Y * if object.1 { 0.629 } else { 0.25 };
+        tr.rotation = if object.1 {
+            q * Quat::from_rotation_y(std::f32::consts::PI)
+        } else {
+            q
+        };
+    }
+}
+fn car_pose(car: &Car) -> (Vec3, Quat) {
+    if let Some(d) = &car.dynamics {
+        let q = d.orientation;
+        let q = Quat::from_xyzw(q[0] as f32, q[1] as f32, q[2] as f32, q[3] as f32);
+        let p = Vec3::new(
+            d.position[0] as f32,
+            d.position[1] as f32,
+            d.position[2] as f32,
+        ) - q * Vec3::Y * 0.629;
+        // The visual asset faces +Z. This correction belongs only at its scene root.
+        (p, q * Quat::from_rotation_y(std::f32::consts::PI))
+    } else {
+        (
+            pos(car.track, car.s, car.x, 0.051),
+            Quat::from_rotation_y(-(direction(car.track, car.s) + car.yaw) as f32),
+        )
+    }
+}
 fn draw(
     frames: Res<Time<Real>>,
     mut stats: ResMut<FrameStats>,
     mut bars: Query<(&Bar, &mut Node)>,
     time: Res<Time<Fixed>>,
     s: NonSend<Session>,
-    v: Res<View>,
+    mut v: ResMut<View>,
     instruments: Res<Instruments>,
     mut actors: Query<(
         &mut Transform,
@@ -780,30 +938,28 @@ fn draw(
         };
     }
     let car = &s.car;
-    let alpha = time.overstep_fraction() as f64;
-    let last = &s.previous;
-    let interp = |a: f64, b: f64| a + (b - a) * alpha;
-    let p = pos(
-        car.track,
-        interp(last.s, car.s),
-        interp(last.x, car.x),
-        0.051,
-    );
-    let heading = |c: &Car| -(direction(c.track, c.s) + c.yaw) as f32;
-    let change = heading(car) - heading(last);
-    let a = heading(last) + change.sin().atan2(change.cos()) * alpha as f32;
-    let f = Vec3::new(a.sin(), 0., a.cos());
+    let alpha = if s.driving == DrivingState::GaragePaused {
+        1.
+    } else {
+        time.overstep_fraction()
+    };
+    let (old_p, old_q) = car_pose(&s.previous);
+    let (new_p, new_q) = car_pose(car);
+    let p = old_p.lerp(new_p, alpha);
+    let rotation = old_q.slerp(new_q, alpha);
+    let f = rotation * Vec3::Z;
     for (mut tr, vehicle, ghost, camera) in &mut actors {
         if vehicle.is_some() {
             tr.translation = p;
-            tr.rotation = Quat::from_rotation_y(a);
+            tr.rotation = rotation;
             tr.scale = Vec3::ONE
         } else if ghost.is_some() {
             if let Some((g, _)) = &s.ghost {
-                tr.translation = pos(g.track, g.s, g.x, 0.051);
+                let (gp, gq) = car_pose(g);
+                tr.translation = gp;
                 // Fade the silhouette out as the two cars coincide.
                 tr.scale = Vec3::splat(((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.));
-                tr.rotation = Quat::from_rotation_y(-((direction(g.track, g.s) + g.yaw) as f32))
+                tr.rotation = gq
             }
         } else if camera.is_some() {
             if v.garage {
@@ -813,7 +969,15 @@ fn draw(
                     .looking_at(p + side * 1.6 + Vec3::Y * 0.72, Vec3::Y);
                 continue;
             }
-            let eye = if v.bonnet {
+            if v.camera_mode == 2 {
+                let frozen = *v.fixed_pose.get_or_insert_with(|| {
+                    Transform::from_translation(p - f * 12. + Vec3::Y * 8.)
+                        .looking_at(p + f * 10., Vec3::Y)
+                });
+                *tr = frozen;
+                continue;
+            }
+            let eye = if v.camera_mode == 1 {
                 p + f * 0.53 + Vec3::Y * 1.25
             } else {
                 p - f * 6.8 + Vec3::Y * 2.45

@@ -1,0 +1,45 @@
+    Finished `release` profile [optimized] target(s) in 0.09s
+     Running unittests src/lib.rs (target/release/deps/drive_sim-c6fc43bd42f48e73)
+
+running 28 tests
+test physics::tests::impulse_limits_do_not_reverse_brakes_or_overshoot_clutch ... ok
+test physics::tests::surface_velocity_includes_rotation_and_fixed_is_zero ... ok
+test tests::alpine_ice_has_dry_approaches_and_recovery ... ok
+test tests::handling_lane_integrates_two_quarter_turns_and_a_hairpin ... ok
+test tests::ice_braking_and_one_sided_kerbs ... ok
+test tests::texture_frequency_tracks_speed_and_surface ... ok
+test transforms::tests::exact_basis_and_roundtrips ... ok
+test transforms::tests::points_signs_and_banked_contact ... ok
+test tests::alpine_corners_have_room_for_both_road_edges ... ok
+test tests::lap_exercises_all_surfaces_and_stays_on_course ... ok
+test tests::handling_lane_has_clear_runoff_between_separate_sections ... ok
+test physics::world_tests::diagonals_station_boundaries_and_closed_seam_have_continuous_normals ... ok
+test physics::boundary_tests::finite_width_and_longitudinal_footprints_detect_partial_kerb_support ... ok
+test physics::boundary_tests::ray_hit_records_moving_surface_velocity_without_penetration ... ok
+test physics::tests::contact_queries_exclude_the_chassis_from_inside ... ok
+test physics::boundary_tests::projection_accepts_large_displacements_and_unwraps_both_directions ... ok
+test physics::world_tests::two_dynamic_chassis_share_one_world_and_exchange_impulse ... ok
+test physics::world_tests::direct_and_glancing_rail_impacts_do_not_tunnel ... ok
+test physics::boundary_tests::main_substep_counter_is_independent_of_lead_car_and_recovery ... ok
+settled y=0.6930857223491472 load=11773.038789213902 target=11772 vel=[-2.152164316093146e-12, 1.1363471439945319e-13, 1.496091402430415e-15] wheels=[(0.30099989187370557, 2915.462978091959), (0.30099989191894844, 2915.4629762577933), (0.29898124849146424, 2971.056416125918), (0.298981248427026, 2971.0564187382315)]
+test physics::tests::settles_with_supported_weight_and_no_airborne_forces ... ok
+Open split-grip spin difference 77.63764599802397
+steer -1 radius 31.968187047425413 speed 2.7324046007965 rate 0.085472609111177
+test physics::qualification::reverse_and_split_grip_are_finite_and_heat_is_generated ... ok
+two-car tick p99 1.139 ms
+test physics::handling_tests::performance_two_car_tick_p99 ... ok
+test physics::handling_tests::bump_response_decays_and_braking_transfers_load_forward ... ok
+slope hold drift 0.00010354560384800223
+test physics::world_tests::banked_road_holds_on_brake_and_releases_downhill ... ok
+at brake speed 17.2112064739096 pos [-0.27267069399211014, 0.7166170827638895, 45.3947811490363]
+Lsd split-grip spin difference 74.85037941485064
+test physics::handling_tests::lsd_reduces_split_grip_wheel_speed_difference ... ok
+steer 1 radius 31.96779398549669 speed 2.7323982667813405 rate -0.08547343211248763
+test physics::qualification::mirrored_turns_follow_geometric_radius_at_ten_kmh ... ok
+rest drift 0.0000000000010658141036401503 speed 0.0000000000002208168733755942
+test physics::tests::brake_to_rest_and_deterministic_replay ... ok
+integration 480Hz/4x base (11.750587840172107, 0.05891450866695558) candidate (11.746312310855728, 0.058924120612287995)
+integration 240Hz/8x base (11.750587840172107, 0.05891450866695558) candidate (11.750587948601115, 0.05891450857650132)
+test physics::qualification::chassis_and_rotation_integration_converge ... ok
+
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.24s

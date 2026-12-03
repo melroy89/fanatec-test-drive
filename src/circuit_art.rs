@@ -7,7 +7,7 @@ use bevy::{
     prelude::*,
     render::render_resource::PrimitiveTopology,
 };
-use drive_sim::{Surface, Track, surface};
+use drive_sim::{LENGTH, Surface, Track, geometry, surface};
 
 #[derive(Default)]
 struct Ribbon {
@@ -20,7 +20,8 @@ impl Ribbon {
         let start = self.vertices.len() as u32;
         for (end, at) in station.into_iter().enumerate() {
             for (side, (x, y)) in edges.into_iter().enumerate() {
-                self.vertices.push(pos(t, at, x, y).to_array());
+                self.vertices
+                    .push(drive_sim::geometry::vertex(t, at, x, y as f64).map(|v| v as f32));
                 self.uv.push([uv[0][side], uv[1][end]]);
             }
         }
@@ -48,6 +49,31 @@ impl Ribbon {
             .expect("ribbon has non-degenerate UVs");
         c.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
     }
+}
+
+// Flat-shaded, untextured faces use the exact collision triangles.
+fn solid_faces(
+    c: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    material: Handle<StandardMaterial>,
+    source: geometry::RoadMesh,
+    vertical_only: bool,
+) {
+    let mut positions = Vec::new();
+    for triangle in source.triangles {
+        let points = triangle.map(|i| source.vertices[i as usize]);
+        if vertical_only && points.iter().all(|p| p[1] == points[0][1]) {
+            continue;
+        }
+        positions.extend(points.map(|p| p.map(|x| x as f32)));
+    }
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::default(),
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+    mesh.compute_flat_normals();
+    c.spawn((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
 }
 
 fn repeat(assets: &AssetServer, name: &'static str, linear: bool) -> Handle<Image> {
@@ -109,7 +135,7 @@ pub fn course(
         ..default()
     });
     let mut ribbons: [Ribbon; 6] = Default::default();
-    let mut rail = Ribbon::default();
+    let mut verge = Ribbon::default();
     let mut travelled = 0.;
     let rail_mat = mats.add(StandardMaterial {
         base_color: Color::srgb(0.50, 0.54, 0.56),
@@ -119,10 +145,10 @@ pub fn course(
         double_sided: true,
         ..default()
     });
-    let post = meshes.add(Cuboid::new(0.13, 0.70, 0.13));
-    for n in 0..960 {
-        let a = n as f64 / 2.;
-        let b = a + 0.5;
+    let step = LENGTH / geometry::STATIONS as f64;
+    for n in 0..geometry::STATIONS {
+        let a = n as f64 * step;
+        let b = (n + 1) as f64 * step;
         let mid = (a + b) * 0.5;
         let next = travelled + pos(t, a, 0., 0.).distance(pos(t, b, 0., 0.));
         let uv = |left: f64, right: f64| {
@@ -131,7 +157,9 @@ pub fn course(
                 [travelled / 3., next / 3.],
             ]
         };
-        for (left, right) in [(-5.5, -2.7), (-2.7, 0.), (0., 2.7), (2.7, 5.5)] {
+        for (left, right) in geometry::BANDS {
+            let centre = (left + right) * 0.5;
+            let y = geometry::height(t, mid, centre) as f32;
             let slot = match surface(t, mid, (left + right) * 0.5) {
                 Surface::Cobbles => 1,
                 Surface::Ice => 2,
@@ -144,54 +172,24 @@ pub fn course(
                 }
                 _ => 0,
             };
-            ribbons[slot].span(t, [a, b], [(left, 0.05), (right, 0.05)], uv(left, right));
+            let ribbon = if centre.abs() > 6.3 {
+                &mut verge
+            } else if centre.abs() > 5.5 {
+                &mut ribbons[5]
+            } else {
+                &mut ribbons[slot]
+            };
+            ribbon.span(t, [a, b], [(left, y), (right, y)], uv(left, right));
         }
         for side in [-1., 1.] {
             let x = side * 5.36;
+            let y = geometry::height(t, mid, x) as f32 + 0.002;
             ribbons[3].span(
                 t,
                 [a, b],
-                [(x - 0.055, 0.063), (x + 0.055, 0.063)],
+                [(x - 0.055, y), (x + 0.055, y)],
                 uv(x - 0.055, x + 0.055),
             );
-            let (left, right) = if side < 0. { (-6.3, -5.5) } else { (5.5, 6.3) };
-            ribbons[5].span(t, [a, b], [(left, 0.035), (right, 0.035)], uv(left, right));
-        }
-        // Outside barriers leave the start and the slalom approaches open.
-        let side = if (38.0..137.).contains(&mid) || (300.0..372.).contains(&mid) {
-            -1.
-        } else if (175.0..275.).contains(&mid) {
-            1.
-        } else {
-            0.
-        };
-        if side != 0. {
-            let x = 7.6 * side;
-            let ribs = [
-                (0.0, 0.47),
-                (-0.09, 0.54),
-                (0.0, 0.64),
-                (-0.09, 0.74),
-                (0.0, 0.82),
-            ];
-            for pair in ribs.windows(2) {
-                rail.span(
-                    t,
-                    [a, b],
-                    [
-                        (x + side * pair[0].0, pair[0].1),
-                        (x + side * pair[1].0, pair[1].1),
-                    ],
-                    [[0., 1.], [travelled, next]],
-                );
-            }
-            if n % 6 == 0 {
-                c.spawn((
-                    Mesh3d(post.clone()),
-                    MeshMaterial3d(rail_mat.clone()),
-                    Transform::from_translation(pos(t, mid, x + side * 0.08, 0.35)),
-                ));
-            }
         }
         travelled = next;
     }
@@ -201,7 +199,22 @@ pub fn course(
     {
         r.spawn(c, meshes, m)
     }
-    rail.spawn(c, meshes, rail_mat);
+    for side in [-1., 1.] {
+        solid_faces(
+            c,
+            meshes,
+            rail_mat.clone(),
+            geometry::rail_mesh(t, side),
+            false,
+        );
+    }
+    let lip = mats.add(StandardMaterial {
+        base_color: Color::srgb(0.48, 0.45, 0.42),
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
+    solid_faces(c, meshes, lip, geometry::RoadMesh::new(t), true);
     let grass = mats.add(StandardMaterial {
         base_color_texture: Some(repeat(assets, "alpine/meadow.png", false)),
         base_color: Color::srgb(0.70, 0.92, 0.57),
@@ -209,20 +222,19 @@ pub fn course(
         perceptual_roughness: 1.,
         ..default()
     });
-    let centres = centreline(t);
+    verge.spawn(c, meshes, grass.clone());
     let mut positions = Vec::new();
     let mut uv = Vec::new();
     let mut colors = Vec::new();
     let mut indices = Vec::new();
-    // A flat safety margin around the course blends into rolling pasture.
+    // The meadow collider is a plane whose upper face is at world Y = 0.
     let rows = if t.open_lane() { 141 } else { 99 };
     const COLS: usize = 97;
     for row in 0..rows {
         for col in 0..COLS {
             let x = (col as f32 - 48.) * 8.;
             let z = (row as f32 - 44.) * 8.;
-            let y = ground(&centres, x, z);
-            positions.push([x, y, z]);
+            positions.push([x, 0., z]);
             uv.push([x / 5.5, z / 5.5]);
             let shade = 0.82 + 0.12 * (x * 0.055 + z * 0.019).sin() * (z * 0.031).cos();
             colors.push([shade, shade, shade, 1.]);
@@ -245,24 +257,10 @@ pub fn course(
     c.spawn((Mesh3d(meshes.add(meadow)), MeshMaterial3d(grass)));
 }
 fn centreline(t: Track) -> Vec<Vec3> {
-    (0..=480)
-        .step_by(2)
-        .map(|s| pos(t, s as f64, 0., 0.))
+    (0..=geometry::STATIONS)
+        .step_by(4)
+        .map(|n| pos(t, n as f64 * LENGTH / geometry::STATIONS as f64, 0., 0.))
         .collect()
-}
-fn ground(centres: &[Vec3], x: f32, z: f32) -> f32 {
-    let p = Vec3::new(x, 0., z);
-    let distance = centres
-        .iter()
-        .map(|c| p.distance_squared(*c))
-        .fold(f32::INFINITY, f32::min)
-        .sqrt();
-    let mix = ((distance - 24.) / 60.).clamp(0., 1.);
-    -0.13
-        + mix
-            * mix
-            * (3. - 2. * mix)
-            * (7. + 3.8 * (x * 0.038 + z * 0.019).sin() + 3. * (z * 0.052).cos())
 }
 #[derive(Component)]
 pub struct Fir;
@@ -290,7 +288,7 @@ pub fn landscape(
         (rng >> 8) as f32 / 16777216.
     };
     for n in 0..550 {
-        let station = f64::from(rand()) * 480.;
+        let station = f64::from(rand()) * LENGTH;
         let side = if n % 2 == 0 { 1. } else { -1. };
         let base = pos(t, station, side * f64::from(13. + rand() * 105.), 0.);
         if centre.iter().any(|p| base.distance_squared(*p) < 12. * 12.)
@@ -298,8 +296,7 @@ pub fn landscape(
         {
             continue;
         }
-        let mut base = base;
-        base.y = ground(&centre, base.x, base.z);
+
         let h = 8. + rand() * 14.;
         let width = [0.347, 0.401, 0.436][n % 3];
         c.spawn((
@@ -317,10 +314,15 @@ pub fn landscape(
     let mut blades = Vec::new();
     let mut colors = Vec::new();
     for _ in 0..16500 {
-        let station = f64::from(rand()) * 480.;
+        let station = f64::from(rand()) * LENGTH;
         let side = if rand() < 0.5 { -1. } else { 1. };
         let off = 6.48 + rand().powi(2) * 13.;
-        let origin = pos(t, station, side * f64::from(off), -0.12);
+        let origin = pos(
+            t,
+            station,
+            side * f64::from(off),
+            if off <= 16. { 0.035 } else { 0. },
+        );
         if origin.distance_squared(pos(t, 20., -13., 0.)) < 15. * 15. {
             continue;
         }
