@@ -9,11 +9,18 @@ use rapier3d_f64::{
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
 pub const GEOMETRY_VERSION: u32 = 4;
-pub const PARAMETER_VERSION: u32 = 3;
+pub const PARAMETER_VERSION: u32 = 4;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
 const IW: f64 = 1.6;
+fn gear_ratio(gear: i8) -> f64 {
+    (match gear {
+        -1 => -3.1,
+        0 => 0.,
+        g => [3.2, 2.1, 1.5, 1.18, 0.95, 0.78][(g - 1) as usize],
+    }) * 3.7
+}
 const IE: f64 = 0.32;
 pub const ANCHORS: [[f64; 3]; 4] = [
     [1.3, 0.78, -0.05],
@@ -84,15 +91,20 @@ pub struct Config {
         deserialize_with = "read_rear_grip"
     )]
     pub rear_grip: RearGrip,
+    #[serde(default)]
+    pub road_speed_shifts: bool,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
 }
 impl Config {
     pub fn parameter_version(self) -> u32 {
+        if self.road_speed_shifts {
+            return PARAMETER_VERSION;
+        }
         match self.rear_grip {
             RearGrip::Original => 1,
             RearGrip::Plus30 => 2,
-            RearGrip::Plus15 => PARAMETER_VERSION,
+            RearGrip::Plus15 => 3,
         }
     }
 }
@@ -104,6 +116,7 @@ impl Default for Config {
             road: RoadCondition::Dry,
             lead_car: false,
             rear_grip: RearGrip::Plus15,
+            road_speed_shifts: true,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -294,6 +307,7 @@ pub struct Simulator {
     centreline: Vec<(V, V)>,
     lead_vehicle: Option<VehicleContext>,
     recovery_station: Option<f64>,
+    shift_request_ticks: i8,
 }
 struct VehicleContext {
     body: RigidBodyHandle,
@@ -513,6 +527,7 @@ impl Simulator {
             track,
             lead_vehicle,
             recovery_station: None,
+            shift_request_ticks: 0,
             centreline: (0..geometry::STATIONS)
                 .map(|n| {
                     let a = V::from(geometry::vertex(track, n as f64 * step, 0., 0.));
@@ -580,6 +595,7 @@ impl Simulator {
         self.recovery_station.is_some()
     }
     pub fn recover(&mut self, s: f64) {
+        self.shift_request_ticks = 0;
         let p = geometry::vertex(self.track, s, 0., spawn_height(self.track, s));
         let b = &mut self.bodies[self.chassis];
         b.set_position(
@@ -621,14 +637,36 @@ impl Simulator {
             car.manual = true;
         }
         if !car.manual && self.state.shift_seconds <= 0. {
-            let rpm = self.state.engine_omega * 60. / std::f64::consts::TAU;
-            if rpm > 6200. && self.state.gear < 6 {
-                self.state.gear += 1;
-                self.state.shift_seconds = 0.18;
+            // The engine can flare with the clutch open, and the driven wheels can
+            // spin or lock. Road speed predicts coupled RPM in the selected gear.
+            let shift_omega = if self.config.road_speed_shifts {
+                car.speed.max(0.) / R * gear_ratio(self.state.gear)
+            } else {
+                self.state.engine_omega
+            };
+            let rpm = shift_omega * 60. / std::f64::consts::TAU;
+            let (upshift, downshift) = if self.config.road_speed_shifts {
+                (2700. + 3500. * input.gas, 1300. + 1900. * input.gas)
+            } else {
+                (6200., 1800.)
+            };
+            let request: i8 = if rpm > upshift && self.state.gear < 6 {
+                1
+            } else if rpm < downshift && self.state.gear > 1 {
+                -1
+            } else {
+                0
+            };
+            if request != self.shift_request_ticks.signum() {
+                self.shift_request_ticks = 0;
             }
-            if rpm < 1800. && self.state.gear > 1 {
-                self.state.gear -= 1;
+            self.shift_request_ticks += request;
+            // Require a sustained request for a quarter second at 120 Hz.
+            let confirm_ticks = if self.config.road_speed_shifts { 30 } else { 1 };
+            if self.shift_request_ticks.abs() >= confirm_ticks {
+                self.state.gear += request;
                 self.state.shift_seconds = 0.18;
+                self.shift_request_ticks = 0;
             }
         }
         let dt = 1. / self.config.chassis_hz as f64;
@@ -952,11 +990,7 @@ impl Simulator {
     fn rotations(&mut self, input: Input, reaction: [f64; 4], dt: f64) {
         let h = dt / self.config.rotational_steps as f64;
         for _ in 0..self.config.rotational_steps {
-            let ratio = match self.state.gear {
-                -1 => -3.1,
-                0 => 0.,
-                g => [3.2, 2.1, 1.5, 1.18, 0.95, 0.78][(g - 1) as usize],
-            } * 3.7;
+            let ratio = gear_ratio(self.state.gear);
             let avg = (self.state.wheels[2].omega + self.state.wheels[3].omega) * 0.5;
             let rpm = self.state.engine_omega * 60. / std::f64::consts::TAU;
             let torque = if rpm < 7000. {
@@ -1084,6 +1118,26 @@ mod tests {
     fn run(s: &mut Simulator, c: &mut Car, n: usize, i: Input) {
         for _ in 0..n {
             s.tick(c, i);
+        }
+    }
+    #[test]
+    fn auto_shift_uses_road_speed_and_load_after_clutch_reopens() {
+        for (gas, expected) in [(1., 2), (0.1, 3)] {
+            let mut sim = Simulator::new(Track::Proving, Config::default());
+            let mut car = Car::new(Track::Proving);
+            sim.state.gear = 2;
+            for _ in 0..120 {
+                car.speed = 60. / 3.6;
+                sim.state.engine_omega = 7000. * std::f64::consts::TAU / 60.;
+                sim.tick(
+                    &mut car,
+                    Input {
+                        gas,
+                        ..Default::default()
+                    },
+                );
+            }
+            assert_eq!(sim.state.gear, expected);
         }
     }
     #[test]
