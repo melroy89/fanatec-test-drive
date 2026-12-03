@@ -177,6 +177,11 @@ fn pedal_dead_zones_rescale_the_usable_pressure_range() {
     for (travel, expected) in [(0., 0.), (0.05, 0.), (0.35, 0.5), (0.65, 1.), (1., 1.)] {
         assert!((range.apply(travel) - expected).abs() < 1e-12);
     }
+    for full in [4, 5] {
+        let range = PedalRange { release: 5, full };
+        assert_eq!(range.apply(0.05), 0.);
+        assert_eq!(range.apply(0.06), 1.);
+    }
 }
 
 #[cfg(feature = "visual")]

@@ -306,8 +306,8 @@ impl Default for PedalRange {
 }
 impl PedalRange {
     fn apply(self, travel: f64) -> f64 {
-        ((travel * 100. - f64::from(self.release)) / f64::from(self.full - self.release))
-            .clamp(0., 1.)
+        let span = self.full.saturating_sub(self.release).max(1);
+        ((travel * 100. - f64::from(self.release)) / f64::from(span)).clamp(0., 1.)
     }
 }
 struct Session {

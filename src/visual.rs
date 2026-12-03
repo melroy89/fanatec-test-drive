@@ -908,6 +908,7 @@ fn controls(
             s.timing = Default::default();
             s.laps.clear();
             s.sectors.clear();
+            s.submissions = 0;
             s.calls = 0;
             if let Some(sim) = &mut s.ghost_simulation {
                 *sim = physics::Simulator::new(sim.track(), sim.config);
