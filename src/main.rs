@@ -261,6 +261,10 @@ fn load(p: &Path) -> Result<Tape> {
             && t.hz == HZ
             && !t.inputs.is_empty()
             && t.gain <= 100
+            && t.damping_changes
+                .iter()
+                .all(|(tick, values)| *tick < t.inputs.len() as u64
+                    && values.iter().all(|n| *n <= 100))
             && t.changes
                 .iter()
                 .all(|(tick, (gain, solo))| *tick < t.inputs.len() as u64
@@ -783,6 +787,9 @@ impl Session {
             }
         }
         if let Some(p) = &self.opts.record {
+            let samples = self.tape.inputs.len() as u64;
+            self.tape.changes.retain(|tick, _| *tick < samples);
+            self.tape.damping_changes.retain(|tick, _| *tick < samples);
             fs::write(p, serde_json::to_vec(&self.tape)?)?
         }
         let mut usb_evidence = serde_json::json!("unmeasured");

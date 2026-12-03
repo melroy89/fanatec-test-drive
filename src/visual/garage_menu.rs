@@ -45,6 +45,7 @@ pub(super) struct Menu {
     index: usize,
     draft: i32,
     status: String,
+    response_error: String,
     page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
@@ -524,9 +525,10 @@ pub(super) fn interact(
                 s.tape.damping_changes.insert(tick, damping);
             }
         }
-        if let Err(e) = drive_settings::save(&s) {
-            menu.status = e.to_string();
-        }
+        menu.response_error = drive_settings::save(&s)
+            .err()
+            .map(|e| format!("Profile could not be saved: {e}"))
+            .unwrap_or_default();
     }
     if menu.page == Page::Base {
         let next = pressed(KeyCode::KeyJ);
@@ -766,7 +768,9 @@ pub(super) fn labels(
                     }
                 }
                 Page::Response => {
-                    if s.wheel.is_some() {
+                    if !menu.response_error.is_empty() {
+                        menu.response_error.clone()
+                    } else if s.wheel.is_some() {
                         format!(
                             "Game profile {} · Physical steering travel {}°",
                             s.opts.profile, s.physical_degrees
