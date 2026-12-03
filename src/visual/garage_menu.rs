@@ -89,7 +89,7 @@ const RESPONSE: [(KeyCode, &str, &str); 8] = [
     (
         KeyCode::F9,
         "Throttle release dead zone",
-        "Ignore this much initial accelerator travel.",
+        "Ignore this much initial throttle travel.",
     ),
     (
         KeyCode::F10,
@@ -144,10 +144,14 @@ fn row(
         .spawn((
             Row(page, action),
             Node {
-                min_height: px(if tab { 38. } else { 45. }),
+                min_height: px(if tab { 54. } else { 45. }),
                 padding: UiRect::axes(px(14), px(6)),
                 align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceBetween,
+                justify_content: if tab {
+                    JustifyContent::Center
+                } else {
+                    JustifyContent::SpaceBetween
+                },
                 flex_grow: if tab { 1. } else { 0. },
                 ..default()
             },
@@ -157,7 +161,7 @@ fn row(
             c.spawn(text(
                 font,
                 label,
-                if tab { 17. } else { 20. },
+                if tab { 24. } else { 20. },
                 if primary { INK } else { Color::WHITE },
             ));
             if let Action::Key(key) = action
@@ -194,6 +198,13 @@ fn row(
         });
 }
 
+// Reserve room for the Wheel page so the frame and navigation stay put across tabs.
+const GARAGE_MARGIN: f32 = 28.;
+const GARAGE_FRAME_HEIGHT: f32 = 1044.;
+const PANEL_WIDTH: f32 = 760.;
+const GUIDE_WIDTH: f32 = 270.;
+const GUIDE_GAP: f32 = 16.;
+
 pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
     let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
     c.spawn((
@@ -201,12 +212,13 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
         GlobalZIndex(10),
         Node {
             position_type: PositionType::Absolute,
-            left: px(28),
-            top: px(28),
-            width: px(598),
+            left: px(GARAGE_MARGIN),
+            top: px(GARAGE_MARGIN),
+            min_height: px(GARAGE_FRAME_HEIGHT),
+            width: px(PANEL_WIDTH),
             max_width: percent(94),
-            padding: UiRect::all(px(22)),
-            row_gap: px(5),
+            padding: UiRect::all(px(26)),
+            row_gap: px(8),
             flex_direction: FlexDirection::Column,
             display: Display::None,
             ..default()
@@ -218,9 +230,9 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             Help,
             Node {
                 position_type: PositionType::Absolute,
-                left: percent(102),
+                left: px(PANEL_WIDTH + GUIDE_GAP),
                 top: px(0),
-                width: px(242),
+                width: px(GUIDE_WIDTH),
                 padding: UiRect::all(px(20)),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(12),
@@ -274,14 +286,15 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             },
         ))
         .with_children(|c| {
-            for (i, name) in ["Steering", "Throttle", "Brake", "Clutch"]
+            for (i, name) in ["Steering", "Throttle", "Brake", "Clutch", "Handbrake"]
                 .into_iter()
                 .enumerate()
             {
                 c.spawn((
                     Node {
-                        padding: UiRect::all(px(14)),
-                        width: percent(24.),
+                        padding: UiRect::all(px(11)),
+                        flex_grow: 1.,
+                        flex_basis: px(0),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(6),
                         ..default()
@@ -290,7 +303,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                 ))
                 .with_children(|meter| {
                     meter.spawn(text(&font, name, 17., PALE));
-                    meter.spawn((Reading(i), text(&font, "", 38., Color::WHITE)));
+                    meter.spawn((Reading(i), text(&font, "", 28., Color::WHITE)));
                     meter
                         .spawn((
                             Node {
@@ -311,6 +324,9 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                                 BackgroundColor(ACCENT),
                             ));
                         });
+                    if i != 0 {
+                        meter.spawn((Peak(i - 1), text(&font, "", 15., PALE)));
+                    }
                 });
             }
         });
@@ -353,7 +369,67 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
         for (key, label, _) in RESPONSE {
             row(c, &font, Some(Page::Response), Action::Key(key), label);
         }
+        for (page, controls) in [
+            (
+                Page::Wheel,
+                [
+                    (KeyCode::KeyQ, "Throttle axis"),
+                    (KeyCode::F7, "Invert throttle"),
+                ],
+            ),
+            (
+                Page::Wheel,
+                [(KeyCode::KeyW, "Brake axis"), (KeyCode::F8, "Invert brake")],
+            ),
+            (
+                Page::Wheel,
+                [
+                    (KeyCode::KeyE, "Clutch axis"),
+                    (KeyCode::KeyI, "Invert clutch"),
+                ],
+            ),
+            (
+                Page::Wheel,
+                [
+                    (KeyCode::KeyM, "Handbrake axis"),
+                    (KeyCode::KeyN, "Invert handbrake"),
+                ],
+            ),
+            (
+                Page::Data,
+                [(KeyCode::Digit1, "Steering"), (KeyCode::Digit2, "Throttle")],
+            ),
+            (
+                Page::Data,
+                [(KeyCode::Digit3, "Brake"), (KeyCode::Digit4, "Speed")],
+            ),
+            (
+                Page::Data,
+                [(KeyCode::Digit5, "Yaw"), (KeyCode::Digit6, "Slip")],
+            ),
+            (
+                Page::Data,
+                [(KeyCode::Digit7, "Force level"), (KeyCode::Digit8, "Gain")],
+            ),
+        ] {
+            c.spawn((
+                ControlPair(page),
+                Node {
+                    display: Display::Grid,
+                    grid_template_columns: vec![GridTrack::fr(1.), GridTrack::fr(1.)],
+                    column_gap: px(10),
+                    ..default()
+                },
+            ))
+            .with_children(|pair| {
+                for (key, label) in controls {
+                    row(pair, &font, Some(page), Action::Key(key), label);
+                }
+            });
+        }
         for (page, key, label) in [
+            (Page::Drive, KeyCode::KeyO, "Rev LEDs"),
+            (Page::Drive, KeyCode::KeyY, "Gear display"),
             (Page::Drive, KeyCode::F2, "Course"),
             (Page::Drive, KeyCode::F3, "Controller"),
             (Page::Drive, KeyCode::F4, "Driving mode"),
@@ -362,12 +438,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Base, KeyCode::Minus, "Decrease value"),
             (Page::Base, KeyCode::Equal, "Increase value"),
             (Page::Base, KeyCode::KeyV, "Apply to wheelbase"),
-            (Page::Wheel, KeyCode::KeyQ, "Accelerator axis"),
-            (Page::Wheel, KeyCode::KeyW, "Brake axis"),
-            (Page::Wheel, KeyCode::KeyE, "Clutch axis"),
-            (Page::Wheel, KeyCode::KeyI, "Invert clutch"),
-            (Page::Wheel, KeyCode::F7, "Invert accelerator"),
-            (Page::Wheel, KeyCode::F8, "Invert brake"),
+            (Page::Wheel, KeyCode::Backspace, "Reset pedal peaks"),
             (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
             (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
             (Page::Wheel, KeyCode::Enter, "Capture position"),
@@ -378,25 +449,6 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Data, KeyCode::KeyU, "USB recording"),
         ] {
             row(c, &font, Some(page), Action::Key(key), label);
-        }
-        for (keys, labels) in [
-            ([KeyCode::Digit1, KeyCode::Digit2], ["Steering", "Throttle"]),
-            ([KeyCode::Digit3, KeyCode::Digit4], ["Brake", "Speed"]),
-            ([KeyCode::Digit5, KeyCode::Digit6], ["Yaw", "Slip"]),
-            ([KeyCode::Digit7, KeyCode::Digit8], ["Force level", "Gain"]),
-        ] {
-            c.spawn((
-                ChannelPair,
-                Node {
-                    column_gap: px(4),
-                    ..default()
-                },
-            ))
-            .with_children(|pair| {
-                for (key, label) in keys.into_iter().zip(labels) {
-                    row(pair, &font, Some(Page::Data), Action::Key(key), label);
-                }
-            });
         }
         c.spawn((
             Note,
@@ -416,19 +468,28 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
     });
 }
 #[derive(Component)]
-pub(super) struct ChannelPair;
+pub(super) struct ControlPair(Page);
 fn binding(view: &View) -> bool {
     view.wizard.is_some() || view.binding.is_some()
 }
 fn available(key: KeyCode, s: &Session, v: &View) -> bool {
     match key {
+        KeyCode::KeyO => v.settings.as_ref().is_some_and(|s| s.has_rpm_leds),
+        KeyCode::KeyY => v.settings.as_ref().is_some_and(|s| s.has_display),
         KeyCode::KeyK | KeyCode::KeyP => s.wheel.is_some() && !s.pilot && s.replay.is_none(),
+        KeyCode::KeyN => {
+            !binding(v) && s.opts.handbrake_axis.is_some() && !s.pilot && s.replay.is_none()
+        }
         KeyCode::KeyI => {
             !binding(v) && s.opts.clutch_axis.is_some() && !s.pilot && s.replay.is_none()
         }
-        KeyCode::KeyQ | KeyCode::KeyW | KeyCode::KeyE | KeyCode::F7 | KeyCode::F8 => {
-            !binding(v) && s.wheel.is_some() && !s.pilot && s.replay.is_none()
-        }
+        KeyCode::Backspace
+        | KeyCode::KeyM
+        | KeyCode::KeyQ
+        | KeyCode::KeyW
+        | KeyCode::KeyE
+        | KeyCode::F7
+        | KeyCode::F8 => !binding(v) && s.wheel.is_some() && !s.pilot && s.replay.is_none(),
         KeyCode::Enter => binding(v),
         KeyCode::F6 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => !binding(v),
         KeyCode::KeyT => true,
@@ -652,27 +713,22 @@ pub(super) fn layout(
             &mut Node,
             Option<&Panel>,
             Option<&Row>,
-            Option<&ChannelPair>,
+            Option<&ControlPair>,
             Option<&Hud>,
             Option<&Speed>,
         ),
         Or<(
             With<Panel>,
             With<Row>,
-            With<ChannelPair>,
+            With<ControlPair>,
             With<Hud>,
             With<Speed>,
         )>,
     >,
 ) {
     scale.0 = if v.garage {
-        let panel_height = if matches!(menu.page, Page::Response | Page::Wheel) {
-            860.
-        } else {
-            770.
-        };
-        (w.height() / panel_height)
-            .min(w.width() / 924.)
+        (w.height() / (GARAGE_FRAME_HEIGHT + 2. * GARAGE_MARGIN))
+            .min(w.width() / (2. * GARAGE_MARGIN + PANEL_WIDTH + GUIDE_GAP + GUIDE_WIDTH))
             .clamp(0.42, 1.3)
     } else {
         1.
@@ -682,30 +738,19 @@ pub(super) fn layout(
             v.garage
         } else if h.is_some() || speed.is_some() {
             !v.garage
-        } else if pair.is_some() {
-            menu.page == Page::Data
+        } else if let Some(pair) = pair {
+            menu.page == pair.0
         } else {
             row.unwrap().0.is_none_or(|p| p == menu.page)
                 && (!matches!(row.unwrap().1, Action::Key(KeyCode::Enter)) || binding(&v))
         };
-        node.display = if show { Display::Flex } else { Display::None };
-        if row.is_some_and(|r| {
-            matches!(
-                r.1,
-                Action::Key(
-                    KeyCode::Digit1
-                        | KeyCode::Digit2
-                        | KeyCode::Digit3
-                        | KeyCode::Digit4
-                        | KeyCode::Digit5
-                        | KeyCode::Digit6
-                        | KeyCode::Digit7
-                        | KeyCode::Digit8
-                )
-            )
-        }) {
-            node.width = percent(49.5);
-        }
+        node.display = if !show {
+            Display::None
+        } else if pair.is_some() {
+            Display::Grid
+        } else {
+            Display::Flex
+        };
     }
 }
 pub(super) fn labels(
@@ -721,12 +766,17 @@ pub(super) fn labels(
         return;
     }
     let Some(set) = &v.settings else { return };
-    for (mut txt, value, head, _) in &mut texts {
-        let val = if head.is_some() {
+    for (mut txt, value, head, note) in &mut texts {
+        let mut val = if head.is_some() {
             menu.page.title().to_string()
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
-                KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => set.value(*key),
+                KeyCode::KeyO
+                | KeyCode::KeyY
+                | KeyCode::F2
+                | KeyCode::F3
+                | KeyCode::F4
+                | KeyCode::F5 => set.value(*key),
                 KeyCode::KeyQ | KeyCode::KeyW => format!(
                     "ABS {}",
                     drive_settings::pedal_setting(&s, if *key == KeyCode::KeyQ { 1 } else { 2 }).0
@@ -735,6 +785,19 @@ pub(super) fn labels(
                     .opts
                     .clutch_axis
                     .map_or_else(|| "Unassigned".into(), |a| format!("ABS {a}")),
+                KeyCode::KeyM => s
+                    .opts
+                    .handbrake_axis
+                    .map_or_else(|| "Unassigned".into(), |a| format!("ABS {a}")),
+                KeyCode::KeyN => if s.opts.handbrake_axis.is_none() {
+                    "—"
+                } else if s.handbrake_inverted {
+                    "On"
+                } else {
+                    "Off"
+                }
+                .into(),
+                KeyCode::Backspace => "Reset".into(),
                 KeyCode::KeyI => if s.opts.clutch_axis.is_none() {
                     "—"
                 } else if s.clutch_inverted {
@@ -892,20 +955,25 @@ pub(super) fn labels(
                     } else if s.wheel.is_none() || s.pilot || s.replay.is_some() {
                         "Start a manual drive with a wheel to map its controls.".into()
                     } else {
-                        if v.setup_message.is_empty() {
-                            format!(
-                                "Profile {}    ·    {}    ·    Feedback {}",
-                                s.opts.profile,
-                                s.wheel.as_ref().and_then(|w| w.0.name()).unwrap_or("Wheel"),
-                                if s.armed { "on" } else { "off" }
-                            )
-                        } else {
-                            v.setup_message.clone()
-                        }
+                        v.setup_message.clone()
                     }
                 }
             }
         };
+        if note.is_some() {
+            let state = match (s.opts.backend, s.resume_armed) {
+                (Backend::Trace, _) => "FFB off",
+                (_, true) => "FFB resumes on drive",
+                (_, false) => "FFB disarmed",
+            };
+            if !val.is_empty() {
+                val.push('\n');
+            }
+            val.push_str(&format!(
+                "Active profile {} · {:?} · Gain {}% · {}",
+                s.opts.profile, s.opts.backend, s.opts.gain, state
+            ));
+        }
         if txt.0 != val {
             txt.0 = val;
         }
@@ -918,13 +986,37 @@ pub(super) struct Meters;
 pub(super) struct Fill(usize);
 #[derive(Component)]
 pub(super) struct Reading(usize);
+#[derive(Component)]
+pub(super) struct Peak(usize);
 pub(super) fn meters(
     s: NonSend<Session>,
     m: Res<Menu>,
     v: Res<View>,
     mut readings: Query<(&Reading, &mut Text)>,
+    mut peaks: Query<(&Peak, &mut Text), Without<Reading>>,
     mut nodes: Query<(&mut Node, Option<&Fill>), Or<(With<Meters>, With<Fill>)>>,
 ) {
+    for (peak, mut label) in &mut peaks {
+        let n = peak.0;
+        let g = &s.garage_sample;
+        let value = if n == 2 && s.opts.clutch_axis.is_none()
+            || n == 3 && s.opts.handbrake_axis.is_none()
+        {
+            String::new()
+        } else if n < 2 {
+            format!(
+                "Max {:.0}%\nInput {:.0}%\nMax in {:.0}%",
+                100. * g.peaks[n],
+                100. * g.calibrated[n],
+                100. * g.input_peaks[n]
+            )
+        } else {
+            format!("Max {:.0}%", 100. * g.peaks[n])
+        };
+        if label.0 != value {
+            label.0 = value;
+        }
+    }
     for (reading, mut t) in &mut readings {
         let n = reading.0;
         let val = if n == 0 {
@@ -938,7 +1030,9 @@ pub(super) fn meters(
                     })
                     / 2.
             )
-        } else if n == 3 && s.opts.clutch_axis.is_none() {
+        } else if (n == 3 && s.opts.clutch_axis.is_none())
+            || (n == 4 && s.opts.handbrake_axis.is_none())
+        {
             "—".into()
         } else {
             format!(
@@ -946,7 +1040,8 @@ pub(super) fn meters(
                 [
                     s.garage_sample.mapped.gas,
                     s.garage_sample.mapped.brake,
-                    s.garage_sample.mapped.clutch
+                    s.garage_sample.mapped.clutch,
+                    s.garage_sample.mapped.handbrake
                 ][n - 1]
                     * 100.
             )
@@ -962,6 +1057,7 @@ pub(super) fn meters(
                 s.garage_sample.mapped.gas,
                 s.garage_sample.mapped.brake,
                 s.garage_sample.mapped.clutch,
+                s.garage_sample.mapped.handbrake,
             ][fill.0];
             if fill.0 == 0 {
                 node.position_type = PositionType::Absolute;
@@ -1090,7 +1186,7 @@ pub(super) fn guide(
     }
     let body=match menu.page{
         Page::Response=>{let (_,name,help)=RESPONSE.iter().find(|r|Some(r.0)==menu.selected).unwrap_or(&RESPONSE[0]);format!("{name}\n\n{help}\n\nClick a range to set its value. Use up/down to select and left/right to adjust.")},
-        Page::Drive=>"Next drive\n\nChoose the course and controller, then start the drive. The current session is saved first.".into(),
+        Page::Drive=>"Drive setup\n\nStart drive begins a new session with the settings shown here. Return to drive resumes your current session.".into(),
         Page::Wheel=>"Input check\n\nTurn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
         Page::Signals=>"Hardware inputs\n\nEach channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
         Page::Base=>"Physical wheelbase\n\nChanges take effect on the base when you apply them. The game then reads the value back from the driver.".into(),

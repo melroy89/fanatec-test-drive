@@ -95,15 +95,28 @@ pub struct Aux {
     prev: Option<(String, usize)>,
     feedback: crate::device::FeedbackState,
 }
+fn rev_leds(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut numbered: Vec<_> = paths
+        .into_iter()
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?.rsplit(':').next()?;
+            let index = name.strip_prefix("RPM")?.parse::<u32>().ok()?;
+            Some((index, path))
+        })
+        .collect();
+    numbered.sort();
+    numbered.into_iter().map(|(_, path)| path).collect()
+}
+pub fn output_capabilities(event: &Path) -> Result<(bool, bool)> {
+    let garage = snapshot(&root(event)?);
+    Ok((!rev_leds(garage.leds).is_empty(), garage.display))
+}
 impl Aux {
     pub fn open(event: &Path, leds: bool, display: bool) -> Result<Self> {
         let root = root(event)?;
         let mut lights = vec![];
         if leds {
-            for p in snapshot(&root).leds {
-                if !p.file_name().unwrap().to_string_lossy().contains("RPM") {
-                    continue;
-                }
+            for p in rev_leds(snapshot(&root).leds) {
                 let b = p.join("brightness");
                 let max = fs::read_to_string(p.join("max_brightness"))?
                     .trim()
@@ -111,9 +124,12 @@ impl Aux {
                 lights.push((b.clone(), fs::read_to_string(b)?, max))
             }
             ensure!(!lights.is_empty(), "no RPM LEDs");
-            lights.sort_by(|a, b| a.0.cmp(&b.0));
         }
         let display = display.then(|| root.join("display"));
+        ensure!(
+            display.as_ref().is_none_or(|p| p.exists()),
+            "no gear display"
+        );
         Ok(Self {
             leds: lights,
             display,
@@ -301,6 +317,21 @@ pub fn bounds(name: &str) -> Option<(i32, i32, i32)> {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    #[test]
+    fn rpm_sequence_excludes_flags_and_sorts_by_number() {
+        let paths = [
+            "rim:RPM10",
+            "rim:LFLAG1",
+            "rim:RPM2",
+            "rim:RFLAG3",
+            "rim:RPM1",
+        ]
+        .map(PathBuf::from);
+        assert_eq!(
+            rev_leds(paths.to_vec()),
+            ["rim:RPM1", "rim:RPM2", "rim:RPM10"].map(PathBuf::from)
+        );
+    }
     fn fixture() -> (Aux, PathBuf) {
         let path = std::env::temp_dir().join(format!("ftd-aux-{}", std::process::id()));
         fs::create_dir_all(&path).unwrap();

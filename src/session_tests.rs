@@ -178,3 +178,25 @@ fn pedal_dead_zones_rescale_the_usable_pressure_range() {
         assert!((range.apply(travel) - expected).abs() < 1e-12);
     }
 }
+
+#[cfg(feature = "visual")]
+#[test]
+#[ignore = "requires FTD_TEST_WHEEL with rev LEDs and gear display"]
+fn next_drive_preserves_independent_auxiliary_selections() {
+    let path = PathBuf::from(std::env::var_os("FTD_TEST_WHEEL").unwrap());
+    let mut s = session(true, false);
+    s.opts.record = None;
+    s.opts.wheel = Some(path);
+    s.opts.rpm_leds = true;
+    s.opts.gear_display = true;
+    let mut settings = drive_settings::Settings::new(&s);
+    assert!(settings.has_display && settings.has_rpm_leds);
+    for (leds, display) in [(true, true), (false, true), (true, false), (false, false)] {
+        settings.rpm_leds = leds;
+        settings.gear_display = display;
+        let command = settings.command(&s).unwrap();
+        assert_eq!(command.get_args().any(|a| a == "--rpm-leds"), leds);
+        assert_eq!(command.get_args().any(|a| a == "--gear-display"), display);
+        assert!(!command.get_args().any(|a| a == "--arm-hardware"));
+    }
+}

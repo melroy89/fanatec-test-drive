@@ -140,7 +140,7 @@ impl Instruments {
                 s.input.steer,
                 s.input.gas,
                 s.input.brake,
-                s.car.speed * 3.6,
+                s.car.speed_kmh(),
                 s.car.rate,
                 s.car.slip[0],
                 s.prev.level as f64,

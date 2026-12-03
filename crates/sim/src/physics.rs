@@ -329,6 +329,39 @@ impl Simulator {
                 .translation(V::new(0., -0.5, 0.))
                 .build(),
         );
+        let (origin, yaw) = geometry::garage_pose(track);
+        let garage = Pose::from_parts(
+            V::from(origin).into(),
+            UnitQuaternion::from_axis_angle(&V::y_axis(), yaw),
+        );
+        // Local dimensions from pit-garages.glb. Keep the apron in front of the shutters clear.
+        for (center, half) in [
+            ([0., 0.12, 0.], [11.8, 0.12, 3.4]),    // foundation
+            ([0., 2., -0.12], [11.4, 1.9, 2.93]),   // closed service bays
+            ([0., 3.96, 0.55], [11.9, 0.24, 3.95]), // canopy
+        ] {
+            colliders.insert(
+                ColliderBuilder::cuboid(half[0], half[1], half[2])
+                    .position(garage * Pose::translation(center[0], center[1], center[2]))
+                    .build(),
+            );
+        }
+        for board in geometry::braking_boards(track) {
+            for (center, size) in [
+                (board.face, geometry::BOARD_SIZE),
+                (board.post, geometry::POST_SIZE),
+            ] {
+                let [x, y, z] = size.map(|v| v * board.scale * 0.5);
+                colliders.insert(
+                    ColliderBuilder::cuboid(x, y, z)
+                        .position(Pose::from_parts(
+                            V::from(center).into(),
+                            UnitQuaternion::from_axis_angle(&V::y_axis(), board.yaw),
+                        ))
+                        .build(),
+                );
+            }
+        }
         // A welded closed rail volume. The inner and outer walls both receive impacts.
         for side in [-1., 1.] {
             let rail = geometry::rail_mesh(track, side);
@@ -852,9 +885,12 @@ impl Simulator {
             } else {
                 0.
             };
-            let idle = ((90. - self.state.engine_omega) * 8.).clamp(0., 180.);
+            const IDLE_OMEGA: f64 = 90.;
+            let idle = ((IDLE_OMEGA - self.state.engine_omega) * 8.).clamp(0., 180.);
             self.state.engine_omega += (torque + idle - 0.03 * self.state.engine_omega) * h / IE;
-            let coupling = if self.state.shift_seconds > 0. {
+            // Open the automatic clutch below idle when the driver lifts off.
+            let below_idle = avg * ratio < IDLE_OMEGA;
+            let coupling = if self.state.shift_seconds > 0. || (input.gas <= 0. && below_idle) {
                 0.
             } else {
                 (1. - input.clutch.clamp(0., 1.))
@@ -1271,6 +1307,45 @@ mod world_tests {
         assert!(sim.bodies[cone].translation().z > start.z + 0.5);
     }
     #[test]
+    fn roadside_braking_boards_stop_the_chassis_on_both_verges() {
+        let track = Track::Proving;
+        for board in geometry::braking_boards(track).take(2) {
+            let mut sim = Simulator::new(track, Config::default());
+            let mut car = Car::new(track);
+            let forward = UnitQuaternion::from_axis_angle(&V::y_axis(), board.yaw) * V::z();
+            let post = V::from(board.post);
+            let chassis = &mut sim.bodies[sim.chassis];
+            chassis.set_translation(post - forward * 5., true);
+            chassis.set_linvel(forward * 20., true);
+            for _ in 0..60 {
+                sim.tick(&mut car, Input::default());
+                assert!((sim.bodies[sim.chassis].translation() - post).dot(&forward) < 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn garage_stops_chassis_at_closed_shutters() {
+        let track = Track::Proving;
+        let mut sim = Simulator::new(track, Config::default());
+        let mut car = Car::new(track);
+        let (origin, yaw) = geometry::garage_pose(track);
+        let front = UnitQuaternion::from_axis_angle(&V::y_axis(), yaw) * V::z();
+        let start = V::from(origin) + front * 5. + V::y() * 1.15;
+        let chassis = &mut sim.bodies[sim.chassis];
+        chassis.set_translation(start, true);
+        chassis.set_linvel(-front * 15., true);
+        for _ in 0..60 {
+            sim.tick(&mut car, Input::default());
+            let distance = (sim.bodies[sim.chassis].translation() - V::from(origin)).dot(&front);
+            assert!(
+                distance > 2.81,
+                "chassis crossed garage shutters at {distance}"
+            );
+        }
+    }
+
+    #[test]
     fn direct_and_glancing_rail_impacts_do_not_tunnel() {
         for tangent in [0., 10.] {
             let mut s = Simulator::new(Track::Proving, Config::default());
@@ -1386,6 +1461,37 @@ mod world_tests {
 #[cfg(test)]
 mod handling_tests {
     use super::*;
+    #[test]
+    fn releasing_brake_at_rest_waits_for_throttle() {
+        let mut sim = Simulator::new(Track::Proving, Config::default());
+        let mut car = Car::new(Track::Proving);
+        let launch = Input {
+            gas: 0.6,
+            ..Default::default()
+        };
+        for _ in 0..360 {
+            sim.tick(&mut car, launch);
+        }
+        assert!(car.speed > 1.);
+        for _ in 0..480 {
+            sim.tick(
+                &mut car,
+                Input {
+                    brake: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        for _ in 0..1560 {
+            sim.tick(&mut car, Input::default());
+            assert!(car.speed.abs() * 3.6 < 0.1);
+        }
+        for _ in 0..360 {
+            sim.tick(&mut car, launch);
+        }
+        assert!(car.speed > 1.);
+    }
+
     fn settled(config: Config, s: f64) -> (Simulator, Car) {
         let mut sim = Simulator::new(Track::Proving, config);
         sim.recover(s);

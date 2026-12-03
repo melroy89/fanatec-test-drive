@@ -55,7 +55,7 @@ impl Channel {
             Self::Steering => i.steer,
             Self::Throttle => i.gas,
             Self::Brake => i.brake,
-            Self::Speed => car.speed * 3.6,
+            Self::Speed => car.speed_kmh(),
             Self::Yaw => car.rate,
             Self::Slip => car.slip[0],
             Self::Level => e.level as f64,

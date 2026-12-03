@@ -251,6 +251,11 @@ pub struct Car {
     pub alignment_clipped: bool,
 }
 impl Car {
+    /// Speedometer reading from signed longitudinal velocity.
+    pub fn speed_kmh(&self) -> f64 {
+        self.speed.abs() * 3.6
+    }
+
     pub fn new(track: Track) -> Self {
         Self {
             dynamics: None,

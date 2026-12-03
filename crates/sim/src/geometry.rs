@@ -33,6 +33,49 @@ pub fn vertex(t: Track, s: f64, x: f64, y: f64) -> [f64; 3] {
     let [a, b] = world(t, if !t.open_lane() && s == LENGTH { 0. } else { s }, x);
     [-a, y, b]
 }
+pub struct BrakingBoard {
+    pub face: [f64; 3],
+    pub post: [f64; 3],
+    pub yaw: f64,
+    pub stripes: usize,
+    pub scale: f64,
+}
+
+pub const BOARD_SIZE: [f64; 3] = [1.3, 0.8, 0.13];
+pub const POST_SIZE: [f64; 3] = [0.12, 1.6, 0.12];
+
+pub fn braking_boards(track: Track) -> impl Iterator<Item = BrakingBoard> {
+    let (offset, scale) = if track == Track::Circuit {
+        (8.5, 0.8)
+    } else {
+        (6.4, 1.)
+    };
+    let braking_point = if track == Track::Handling {
+        142. + 32. * std::f64::consts::PI
+    } else {
+        435.
+    };
+    [(45., 3), (30., 2), (15., 1)]
+        .into_iter()
+        .flat_map(move |(distance, stripes)| {
+            let at = braking_point - distance;
+            [-offset, offset].into_iter().map(move |x| BrakingBoard {
+                face: vertex(track, at, x, 1.3 * scale),
+                post: vertex(track, at, x, 0.7 * scale),
+                yaw: -crate::direction(track, at),
+                stripes,
+                scale,
+            })
+        })
+}
+
+/// World origin and yaw of the pit garage asset and its collision geometry.
+pub fn garage_pose(track: Track) -> ([f64; 3], f64) {
+    (
+        vertex(track, 20., -13., 0.),
+        -crate::direction(track, 20.) - std::f64::consts::FRAC_PI_2,
+    )
+}
 pub fn span(t: Track, a: f64, b: f64, left: f64, right: f64) -> [[f64; 3]; 4] {
     let y = height(t, (a + b) * 0.5, (left + right) * 0.5);
     [

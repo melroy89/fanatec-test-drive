@@ -10,14 +10,44 @@ enum Controls {
     Wheel(PathBuf, bool),
 }
 #[cfg(feature = "visual")]
+impl Controls {
+    fn label(&self) -> String {
+        match self {
+            Self::Keyboard => "Keyboard".into(),
+            Self::Wheel(path, ff) => {
+                let resolved = path.canonicalize().ok();
+                let node = resolved
+                    .as_deref()
+                    .unwrap_or(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| {
+                        n.strip_prefix("event")
+                            .is_some_and(|id| id.parse::<u32>().is_ok())
+                    });
+                let feedback = if *ff { "on" } else { "off" };
+                match node {
+                    Some(node) => format!("Fanatec {node} · FFB {feedback}"),
+                    None => format!("Fanatec wheel · FFB {feedback}"),
+                }
+            }
+        }
+    }
+}
+#[cfg(feature = "visual")]
 pub struct Settings {
     track: Track,
     controls: Controls,
+    controller_label: String,
     pilot: bool,
     slot: u8,
+    pub has_rpm_leds: bool,
+    pub has_display: bool,
+    pub rpm_leds: bool,
+    pub gear_display: bool,
 }
 #[derive(Serialize, Deserialize)]
-struct ClutchBinding {
+struct AuxAxisBinding {
     axis: Option<u16>,
     inverted: bool,
 }
@@ -26,7 +56,9 @@ struct Bindings {
     #[serde(default)]
     pedal_axes: Option<[u16; 2]>,
     #[serde(default)]
-    clutch: Option<ClutchBinding>,
+    clutch: Option<AuxAxisBinding>,
+    #[serde(default)]
+    handbrake: Option<AuxAxisBinding>,
     #[serde(default)]
     pedal_inversion: Option<[bool; 2]>,
     #[serde(default)]
@@ -62,7 +94,11 @@ pub fn save(s: &Session) -> Result<()> {
     let path = profile(device, s.opts.profile)?;
     let data = Bindings {
         pedal_axes: Some([pedal_setting(s, 1).0, pedal_setting(s, 2).0]),
-        clutch: Some(ClutchBinding {
+        handbrake: Some(AuxAxisBinding {
+            axis: s.opts.handbrake_axis,
+            inverted: s.handbrake_inverted,
+        }),
+        clutch: Some(AuxAxisBinding {
             axis: s.opts.clutch_axis,
             inverted: s.clutch_inverted,
         }),
@@ -140,6 +176,28 @@ pub fn load(s: &mut Session) -> Result<()> {
         .calibration
         .as_ref()
         .map_or(s.opts.axes.as_slice(), |c| c.axes.as_slice());
+    if let Some(binding) = data.handbrake {
+        if !s.explicit_handbrake {
+            if let Some(axis) = binding
+                .axis
+                .filter(|axis| !used.contains(axis) && Some(*axis) != s.opts.clutch_axis)
+                && w.0
+                    .get_absinfo()?
+                    .any(|(code, info)| code.0 == axis && info.maximum() > info.minimum())
+            {
+                s.opts.handbrake_axis = Some(axis);
+            }
+        }
+        if s.opts.handbrake_axis == binding.axis {
+            s.handbrake_inverted = binding.inverted;
+        }
+    }
+    ensure!(
+        !s.opts
+            .handbrake_axis
+            .is_some_and(|axis| used.contains(&axis)),
+        "Handbrake axis already assigned"
+    );
     let free = |code| !used.contains(&code) && s.opts.handbrake_axis != Some(code);
     if s.explicit_clutch {
         if let Some(axis) = s.opts.clutch_axis {
@@ -151,9 +209,11 @@ pub fn load(s: &mut Session) -> Result<()> {
                 s.clutch_inverted = clutch.inverted;
                 clutch.axis
             }
-            None if s.opts.profile == 2 && !s.explicit_mapping && s.calibration.is_none() => {
-                Some(2)
-            }
+            None if !s.explicit_mapping && s.calibration.is_none() => match s.opts.profile {
+                2 => Some(2),
+                3 => Some(1),
+                _ => None,
+            },
             None => None,
         };
         if let Some(axis) = candidate.filter(|axis| free(*axis))
@@ -188,13 +248,15 @@ pub fn cycle_axis(s: &mut Session, pedal: usize) -> Result<()> {
         .calibration
         .as_ref()
         .map_or_else(|| s.opts.axes[..].try_into().unwrap(), |c| c.axes);
-    let current = if pedal == 3 {
+    let current = if pedal == 4 {
+        s.opts.handbrake_axis
+    } else if pedal == 3 {
         s.opts.clutch_axis
     } else {
         Some(axes[pedal])
     };
     let mut choices = Vec::new();
-    if pedal == 3 {
+    if pedal >= 3 {
         choices.push(None);
     }
     for &(code, low, high, _) in &s.garage_sample.axes {
@@ -204,7 +266,7 @@ pub fn cycle_axis(s: &mut Session, pedal: usize) -> Result<()> {
                 .enumerate()
                 .any(|(i, a)| i != pedal && *a == code)
             && (pedal == 3 || Some(code) != s.opts.clutch_axis)
-            && Some(code) != s.opts.handbrake_axis
+            && (pedal == 4 || Some(code) != s.opts.handbrake_axis)
         {
             choices.push(Some(code));
         }
@@ -219,8 +281,11 @@ pub fn cycle_axis(s: &mut Session, pedal: usize) -> Result<()> {
         s.opts.axes.clone(),
         s.calibration.clone(),
         s.opts.clutch_axis,
+        s.opts.handbrake_axis,
     );
-    if pedal == 3 {
+    if pedal == 4 {
+        s.opts.handbrake_axis = selected;
+    } else if pedal == 3 {
         s.opts.clutch_axis = selected;
     } else if let Some(code) = selected {
         s.opts.axes[pedal] = code;
@@ -232,7 +297,12 @@ pub fn cycle_axis(s: &mut Session, pedal: usize) -> Result<()> {
         }
     }
     if let Err(e) = save(s) {
-        (s.opts.axes, s.calibration, s.opts.clutch_axis) = previous;
+        (
+            s.opts.axes,
+            s.calibration,
+            s.opts.clutch_axis,
+            s.opts.handbrake_axis,
+        ) = previous;
         return Err(e);
     }
     Ok(())
@@ -273,13 +343,25 @@ pub fn recording_directory() -> Result<PathBuf> {
 #[cfg(feature = "visual")]
 impl Settings {
     pub fn new(s: &Session) -> Self {
+        let (has_rpm_leds, has_display) = s
+            .opts
+            .wheel
+            .as_deref()
+            .and_then(|p| garage::output_capabilities(p).ok())
+            .unwrap_or_default();
+        let controls = s.opts.wheel.clone().map_or(Controls::Keyboard, |p| {
+            Controls::Wheel(p, s.opts.backend != Backend::Trace)
+        });
         Self {
+            has_rpm_leds,
+            has_display,
             track: s.opts.track,
             pilot: s.pilot,
             slot: s.opts.profile,
-            controls: s.opts.wheel.clone().map_or(Controls::Keyboard, |p| {
-                Controls::Wheel(p, s.opts.backend != Backend::Trace)
-            }),
+            rpm_leds: s.opts.rpm_leds,
+            gear_display: s.opts.gear_display,
+            controller_label: controls.label(),
+            controls,
         }
     }
     pub fn course(&mut self) {
@@ -321,10 +403,19 @@ impl Settings {
             .position(|v| *v == current)
             .unwrap_or(choices.len() - 1);
         self.controls = choices[(index + 1) % choices.len()].clone();
+        self.controller_label = self.controls.label();
+        (self.has_rpm_leds, self.has_display) = match &self.controls {
+            Controls::Keyboard => (false, false),
+            Controls::Wheel(path, _) => garage::output_capabilities(path).unwrap_or_default(),
+        };
     }
     pub fn value(&self, key: bevy::prelude::KeyCode) -> String {
         use bevy::prelude::KeyCode;
         match key {
+            KeyCode::KeyO if !self.has_rpm_leds => "Unavailable".into(),
+            KeyCode::KeyY if !self.has_display => "Unavailable".into(),
+            KeyCode::KeyO => if self.rpm_leds { "On" } else { "Off" }.into(),
+            KeyCode::KeyY => if self.gear_display { "On" } else { "Off" }.into(),
             KeyCode::F2 => match self.track {
                 Track::Circuit => "Alpine circuit",
                 Track::Handling => "Handling course",
@@ -332,19 +423,12 @@ impl Settings {
                 Track::Classic => "Classic circuit",
             }
             .into(),
-            KeyCode::F3 => match &self.controls {
-                Controls::Keyboard => "Keyboard".into(),
-                Controls::Wheel(p, ff) => format!(
-                    "Fanatec {} · FFB {}",
-                    p.file_name().unwrap_or_default().to_string_lossy(),
-                    if *ff { "on" } else { "off" }
-                ),
-            },
+            KeyCode::F3 => self.controller_label.clone(),
             KeyCode::F4 => if self.pilot { "Autopilot" } else { "Manual" }.into(),
             _ => match self.slot {
-                1 => "Profile 1 · Two pedals".into(),
+                1 => "Profile 1 · CSL DD · Two pedals".into(),
                 2 => "Profile 2 · Three pedals".into(),
-                _ => "Profile 3".into(),
+                _ => "Profile 3 · DD+ GT3 / V3".into(),
             },
         }
     }
@@ -376,9 +460,7 @@ impl Settings {
         if s.opts.lead_car {
             cmd.arg("--lead-car");
         }
-        if let Some(axis) = s.opts.handbrake_axis {
-            cmd.arg("--handbrake-axis").arg(axis.to_string());
-        }
+
         if self.pilot {
             cmd.arg("--pilot");
         }
@@ -393,9 +475,20 @@ impl Settings {
                     .arg("--arm-hardware");
             }
             cmd.arg("--wheel").arg(path);
+            if self.has_rpm_leds && self.rpm_leds {
+                cmd.arg("--rpm-leds");
+            }
+            if self.has_display && self.gear_display {
+                cmd.arg("--gear-display");
+            }
             let same = s.opts.wheel.as_ref().and_then(|p| p.canonicalize().ok())
                 == Some(path.canonicalize()?);
             if same && self.slot == s.opts.profile {
+                if s.explicit_handbrake
+                    && let Some(axis) = s.opts.handbrake_axis
+                {
+                    cmd.arg("--handbrake-axis").arg(axis.to_string());
+                }
                 if s.explicit_clutch
                     && let Some(axis) = s.opts.clutch_axis
                 {

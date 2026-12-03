@@ -139,10 +139,10 @@ struct Options {
     rpm_leds: bool,
     #[arg(long)]
     gear_display: bool,
-    /// Steering, accelerator and brake ABS codes (Profile 1 defaults to 0,2,5).
+    /// Steering, throttle and brake ABS codes (Profile 1 defaults to 0,2,5).
     #[arg(long, value_delimiter = ',')]
     axes: Vec<u16>,
-    /// Invert steering, accelerator and brake (default: false,true,true).
+    /// Invert steering, throttle and brake (default: false,true,true).
     #[arg(long, value_delimiter = ',')]
     invert: Vec<bool>,
     #[arg(long)]
@@ -249,6 +249,9 @@ enum DrivingState {
 #[derive(Default)]
 struct GarageSample {
     mapped: Input,
+    calibrated: [f64; 2],
+    peaks: [f64; 4],
+    input_peaks: [f64; 2],
     axes: Vec<(u16, i32, i32, i32)>,
     buttons: Vec<u16>,
     last_transition: String,
@@ -309,6 +312,8 @@ struct Session {
     opts: Options,
     explicit_mapping: bool,
     explicit_clutch: bool,
+    explicit_handbrake: bool,
+    handbrake_inverted: bool,
     clutch_inverted: bool,
     tape: Tape,
     replay: Option<Vec<Input>>,
@@ -383,13 +388,13 @@ impl Session {
             opts.scenario = t.scenario
         }
         let explicit_mapping = !opts.axes.is_empty() || !opts.invert.is_empty();
+        let explicit_handbrake = opts.handbrake_axis.is_some();
         let explicit_clutch = opts.clutch_axis.is_some();
         let clutch_inverted = !explicit_clutch;
         if opts.axes.is_empty() {
             opts.axes = match opts.profile {
-                1 => vec![0, 2, 5],
                 2 => vec![0, 1, 5],
-                _ => vec![0, 1, 2],
+                _ => vec![0, 2, 5],
             };
         }
         if opts.invert.is_empty() {
@@ -563,6 +568,8 @@ impl Session {
             opts,
             explicit_mapping,
             explicit_clutch,
+            explicit_handbrake,
+            handbrake_inverted: false,
             clutch_inverted,
             tape: Tape {
                 physics: config,
@@ -717,7 +724,7 @@ impl Session {
         self.driving = DrivingState::Driving;
         Ok(())
     }
-    fn mapped_input(&self, keys: Input) -> Result<Input> {
+    fn mapped_input(&self, keys: Input) -> Result<(Input, [f64; 2])> {
         let mut i = if let Some(w) = &self.wheel {
             w.read(
                 self.opts.axes[..].try_into()?,
@@ -727,6 +734,7 @@ impl Session {
         } else {
             keys
         };
+        let calibrated = [i.gas, i.brake];
         if self.wheel.is_some() {
             i.gas = self.pedal_ranges[0].apply(i.gas);
             i.brake = self.pedal_ranges[1].apply(i.brake);
@@ -744,7 +752,11 @@ impl Session {
             }
             for (axis, inverted, dest) in [
                 (self.opts.clutch_axis, self.clutch_inverted, &mut i.clutch),
-                (self.opts.handbrake_axis, false, &mut i.handbrake),
+                (
+                    self.opts.handbrake_axis,
+                    self.handbrake_inverted,
+                    &mut i.handbrake,
+                ),
             ] {
                 if let Some(code) = axis {
                     let (_, a) = self
@@ -763,10 +775,24 @@ impl Session {
                 }
             }
         }
-        Ok(i)
+        Ok((i, calibrated))
     }
     fn poll_garage(&mut self, keys: Input) -> Result<()> {
-        self.garage_sample.mapped = self.mapped_input(keys)?;
+        let (mapped, calibrated) = self.mapped_input(keys)?;
+        let sample = &mut self.garage_sample;
+        sample.mapped = mapped;
+        sample.calibrated = calibrated;
+        for (peak, current) in sample.input_peaks.iter_mut().zip(calibrated) {
+            *peak = peak.max(current);
+        }
+        for (peak, current) in
+            sample
+                .peaks
+                .iter_mut()
+                .zip([mapped.gas, mapped.brake, mapped.clutch, mapped.handbrake])
+        {
+            *peak = peak.max(current);
+        }
         if let Some(w) = &self.wheel {
             self.garage_sample.axes =
                 w.0.get_absinfo()?
@@ -822,7 +848,7 @@ impl Session {
         } else if self.pilot {
             self.car.pilot()
         } else {
-            self.mapped_input(keys)?
+            self.mapped_input(keys)?.0
         };
         if !self.pilot && self.replay.is_none() {
             if let Some(w) = &self.wheel {

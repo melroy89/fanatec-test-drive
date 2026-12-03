@@ -21,8 +21,8 @@ impl Wizard {
             "Centre the steering and release the pedals",
             "Turn fully right",
             "Turn fully left",
-            "Centre the wheel and press only the accelerator fully",
-            "Release the accelerator and press only the brake fully",
+            "Centre the wheel and press only the throttle fully",
+            "Release the throttle and press the brake to your preferred maximum pressure",
         ][4.min(self.samples.len())]
     }
     pub fn sample(&mut self, device: &Device) -> Result<Option<Calibration>> {
@@ -67,18 +67,33 @@ impl Calibration {
             .into_iter()
             .enumerate()
         {
-            let (a, b) = now
+            // A combined pedal channel responds to both captures. Prefer channels
+            // that move independently, even if the driver uses less brake travel.
+            let other_pedal = match n {
+                1 => Some(&samples[4]),
+                2 => Some(&samples[3]),
+                _ => None,
+            };
+            let (a, b, score) = now
                 .iter()
-                .zip(base)
-                .filter(|(a, _)| !cal.axes[..n].contains(&a.0))
-                .max_by(|(a, b), (c, d)| {
-                    let frac = |a: &(u16, i32, i32, i32), b: &(u16, i32, i32, i32)| {
-                        (a.1 - b.1).abs() as f64 / (a.3 - a.2).max(1) as f64
+                .filter_map(|a| {
+                    if cal.axes[..n].contains(&a.0) || a.3 <= a.2 {
+                        return None;
+                    }
+                    let b = base.iter().find(|b| b.0 == a.0)?;
+                    let movement = |value: i32| {
+                        (f64::from(value) - f64::from(b.1)).abs()
+                            / (f64::from(a.3) - f64::from(a.2))
                     };
-                    frac(a, b).total_cmp(&frac(c, d))
+                    let cross = match other_pedal {
+                        Some(other) => movement(other.iter().find(|sample| sample.0 == a.0)?.1),
+                        None => 0.,
+                    };
+                    Some((a, b, movement(a.1) - cross))
                 })
+                .max_by(|a, b| a.2.total_cmp(&b.2))
                 .context("axis missing")?;
-            ensure!((a.1 - b.1).abs() > (a.3 - a.2) / 5, "insufficient movement");
+            ensure!(score > 0.2, "insufficient independent axis movement");
             cal.axes[n] = a.0;
             cal.inverted[n] = a.1 < b.1;
             if n == 0 {
@@ -161,6 +176,24 @@ mod tests {
         );
         assert_eq!([profile.value(1, 1000), profile.value(1, 10)], [0., 1.]);
         assert_eq!([profile.value(2, 0), profile.value(2, 980)], [0., 1.]);
+    }
+
+    #[test]
+    fn separate_pedals_win_over_a_combined_channel() {
+        let mut samples = [
+            axes(500, 1000, 1000),
+            axes(1000, 1000, 1000),
+            axes(0, 1000, 1000),
+            axes(500, 50, 1000),
+            axes(500, 1000, 650),
+        ];
+        for (frame, combined) in samples.iter_mut().zip([500, 500, 500, 0, 1000]) {
+            frame.push((7, combined, 0, 1000));
+            frame.reverse();
+        }
+        let cal = Calibration::from_samples(&samples).unwrap();
+        assert_eq!(cal.axes, [0, 1, 5]);
+        assert_eq!(cal.value(2, 650), 1.);
     }
 
     #[test]

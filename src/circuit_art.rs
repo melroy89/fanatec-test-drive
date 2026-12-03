@@ -380,11 +380,11 @@ pub fn landscape(
             .with_rotation(Quat::from_rotation_y(-drive_sim::direction(t, at) as f32)),
     ));
 
+    let (origin, yaw) = geometry::garage_pose(t);
     c.spawn((
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/pit-garages.glb"))),
-        Transform::from_translation(pos(t, at, -13., 0.)).with_rotation(Quat::from_rotation_y(
-            -drive_sim::direction(t, at) as f32 - std::f32::consts::FRAC_PI_2,
-        )),
+        Transform::from_translation(Vec3::from_array(origin.map(|v| v as f32)))
+            .with_rotation(Quat::from_rotation_y(yaw as f32)),
     ));
 }
 

@@ -189,33 +189,23 @@ fn setup(
         }
     }
     // Three, two and one stripe boards mark the approach to the braking sector.
-    let braking_point = if t == Track::Handling {
-        // Hairpin entry lies after both 32 m quarter-turns.
-        142. + 32. * std::f64::consts::PI
-    } else {
-        435.
-    };
-    for (distance, stripes) in [(45., 3), (30., 2), (15., 1)] {
-        let at = braking_point - distance;
-        let angle = -direction(t, at) as f32;
-        for side in [-1., 1.] {
-            let origin = pos(t, at, side * 6.4, 1.3);
+    use drive_sim::geometry::{BOARD_SIZE, POST_SIZE, braking_boards};
+    let vec3 = |a: [f64; 3]| Vec3::from_array(a.map(|v| v as f32));
+    for board in braking_boards(t) {
+        let origin = vec3(board.face);
+        let angle = board.yaw as f32;
+        let stripes = board.stripes;
+        let scale = board.scale as f32;
+        block(vec3(board.post), vec3(POST_SIZE) * scale, angle, &pine);
+        block(origin, vec3(BOARD_SIZE) * scale, angle, &white);
+        for n in 0..stripes {
+            let local = Vec3::new((n as f32 - (stripes - 1) as f32 / 2.) * 0.32, 0., -0.09);
             block(
-                origin - Vec3::Y * 0.6,
-                Vec3::new(0.12, 1.6, 0.12),
+                origin + Quat::from_rotation_y(angle) * (local * scale),
+                Vec3::new(0.15, 0.60, 0.05) * scale,
                 angle,
-                &pine,
+                &red,
             );
-            block(origin, Vec3::new(1.3, 0.8, 0.13), angle, &white);
-            for n in 0..stripes {
-                let local = Vec3::new((n as f32 - (stripes - 1) as f32 / 2.) * 0.32, 0., -0.09);
-                block(
-                    origin + Quat::from_rotation_y(angle) * local,
-                    Vec3::new(0.15, 0.60, 0.05),
-                    angle,
-                    &red,
-                );
-            }
         }
     }
     if t.open_lane() {
@@ -599,6 +589,14 @@ fn controls(
     }
     if v.garage && v.wizard.is_none() && v.binding.is_none() {
         if let Some(settings) = &mut v.settings {
+            if menu.page == garage_menu::Page::Drive {
+                if settings.has_rpm_leds && pressed(KeyCode::KeyO) {
+                    settings.rpm_leds = !settings.rpm_leds;
+                }
+                if settings.has_display && pressed(KeyCode::KeyY) {
+                    settings.gear_display = !settings.gear_display;
+                }
+            }
             if pressed(KeyCode::F2) {
                 settings.course();
             }
@@ -629,11 +627,33 @@ fn controls(
     }
     if v.garage && s.wheel.is_some() && s.replay.is_none() && !s.pilot {
         if menu.page == garage_menu::Page::Wheel && v.wizard.is_none() && v.binding.is_none() {
-            for (key, pedal) in [(KeyCode::KeyQ, 1), (KeyCode::KeyW, 2), (KeyCode::KeyE, 3)] {
+            for (key, pedal) in [
+                (KeyCode::KeyQ, 1),
+                (KeyCode::KeyW, 2),
+                (KeyCode::KeyE, 3),
+                (KeyCode::KeyM, 4),
+            ] {
                 if pressed(key) {
                     v.setup_message = drive_settings::cycle_axis(&mut s, pedal)
                         .map(|_| format!("Saved to Profile {}", s.opts.profile))
                         .unwrap_or_else(|e| e.to_string());
+                }
+            }
+            if pressed(KeyCode::Backspace) {
+                let g = &mut s.garage_sample;
+                g.input_peaks = g.calibrated;
+                g.peaks = [
+                    g.mapped.gas,
+                    g.mapped.brake,
+                    g.mapped.clutch,
+                    g.mapped.handbrake,
+                ];
+            }
+            if pressed(KeyCode::KeyN) && s.opts.handbrake_axis.is_some() {
+                s.handbrake_inverted = !s.handbrake_inverted;
+                if let Err(e) = drive_settings::save(&s) {
+                    s.handbrake_inverted = !s.handbrake_inverted;
+                    v.setup_message = e.to_string();
                 }
             }
             if pressed(KeyCode::KeyI) && s.opts.clutch_axis.is_some() {
@@ -681,6 +701,12 @@ fn controls(
                             .is_some_and(|axis| cal.axes.contains(&axis))
                         {
                             s.opts.clutch_axis = None;
+                        }
+                        if s.opts
+                            .handbrake_axis
+                            .is_some_and(|axis| cal.axes.contains(&axis))
+                        {
+                            s.opts.handbrake_axis = None;
                         }
                         s.calibration = Some(cal);
                         v.wizard = None;
@@ -1050,7 +1076,7 @@ fn draw(
         }
     }
     if let Ok(mut display) = speed.single_mut() {
-        display.0 = format!("{:03.0}  km/h    /    G{}", car.speed * 3.6, car.gear);
+        display.0 = format!("{:03.0}  km/h    /    G{}", car.speed_kmh(), car.gear);
     }
     if let Ok(mut h) = hud.single_mut() {
         if player_finished_lane(&s) {
