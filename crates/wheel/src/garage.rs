@@ -89,10 +89,16 @@ pub fn snapshot(root: &Path) -> Garage {
         leds,
     }
 }
+struct RevLed {
+    brightness: PathBuf,
+    original: String,
+    max: u32,
+    rgb: Option<(PathBuf, String)>,
+}
 pub struct Aux {
-    leds: Vec<(PathBuf, String, u32)>,
+    leds: Vec<RevLed>,
     display: Option<PathBuf>,
-    prev: Option<(String, usize)>,
+    prev: Option<(String, usize, u8)>,
     feedback: crate::device::FeedbackState,
 }
 fn rev_leds(paths: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -121,7 +127,22 @@ impl Aux {
                 let max = fs::read_to_string(p.join("max_brightness"))?
                     .trim()
                     .parse()?;
-                lights.push((b.clone(), fs::read_to_string(b)?, max))
+                let rgb = if fs::read_to_string(p.join("multi_index"))
+                    .unwrap_or_default()
+                    .split_whitespace()
+                    .eq(["red", "green", "blue"])
+                {
+                    let path = p.join("multi_intensity");
+                    Some((path.clone(), fs::read_to_string(path)?))
+                } else {
+                    None
+                };
+                lights.push(RevLed {
+                    original: fs::read_to_string(&b)?,
+                    brightness: b,
+                    max,
+                    rgb,
+                });
             }
             ensure!(!lights.is_empty(), "no RPM LEDs");
         }
@@ -157,7 +178,7 @@ impl Aux {
             } else {
                 gear.to_string()
             },
-            (bounded * self.leds.len() as f64).round() as usize,
+            bounded,
             ratio != bounded,
         )
     }
@@ -174,11 +195,24 @@ impl Aux {
                 0 => "N".into(),
                 g => g.to_string(),
             },
-            (bounded * self.leds.len() as f64).round() as usize,
+            bounded,
             ratio != bounded,
         )
     }
-    fn update_values(&mut self, gear: String, lit: usize, clipped: bool) -> Result<()> {
+    fn update_values(&mut self, gear: String, ratio: f64, clipped: bool) -> Result<()> {
+        let rgb_active = self.leds.iter().any(|led| led.rgb.is_some());
+        let lit = if self.leds.len() == 1 && rgb_active {
+            usize::from(ratio > 0.)
+        } else {
+            (ratio * self.leds.len() as f64).round() as usize
+        };
+        let stage = if rgb_active && ratio >= 6000. / 7000. {
+            2
+        } else if rgb_active && ratio >= 4800. / 7000. {
+            1
+        } else {
+            0
+        };
         self.feedback.counters.requested += 1;
         if self.feedback.paused || !self.feedback.armed {
             return Ok(());
@@ -190,14 +224,30 @@ impl Aux {
         if self
             .prev
             .as_ref()
-            .is_some_and(|(g, l)| *g == gear && *l == lit)
+            .is_some_and(|(g, l, c)| *g == gear && *l == lit && *c == stage)
         {
             return Ok(());
         }
         self.feedback.counters.submitted += 1;
         let mut errors = vec![];
-        for (i, (path, _, max)) in self.leds.iter().enumerate() {
-            if let Err(e) = fs::write(path, if i < lit { *max } else { 0 }.to_string()) {
+        for (i, led) in self.leds.iter().enumerate() {
+            if let Some((path, _)) = &led.rgb {
+                if self.prev.as_ref().is_none_or(|(_, _, c)| *c != stage) {
+                    let max = led.max;
+                    let rgb = match stage {
+                        0 => format!("0 {max} 0"),
+                        1 => format!("{max} {max} 0"),
+                        _ => format!("{max} 0 0"),
+                    };
+                    if let Err(e) = fs::write(path, rgb) {
+                        errors.push(e.to_string());
+                    }
+                }
+            }
+            if let Err(e) = fs::write(
+                &led.brightness,
+                if i < lit { led.max } else { 0 }.to_string(),
+            ) {
                 errors.push(e.to_string());
             }
         }
@@ -208,7 +258,7 @@ impl Aux {
         }
         ensure!(errors.is_empty(), "auxiliary update: {}", errors.join("; "));
         self.feedback.counters.accepted += 1;
-        self.prev = Some((gear, lit));
+        self.prev = Some((gear, lit, stage));
         Ok(())
     }
     /// Clear active driving indicators, preserving original values for final restoration.
@@ -216,8 +266,8 @@ impl Aux {
         self.feedback.counters.stops += 1;
         self.prev = None;
         let mut errors = vec![];
-        for (path, _, _) in &self.leds {
-            if let Err(e) = fs::write(path, b"0") {
+        for led in &self.leds {
+            if let Err(e) = fs::write(&led.brightness, b"0") {
                 errors.push(e.to_string());
             }
         }
@@ -253,8 +303,13 @@ impl Aux {
     pub fn restore(&mut self) -> Result<()> {
         self.prev = None;
         let mut errors = vec![];
-        for (p, v, _) in &self.leds {
-            if let Err(e) = fs::write(p, v) {
+        for led in &self.leds {
+            if let Some((path, original)) = &led.rgb {
+                if let Err(e) = fs::write(path, original) {
+                    errors.push(e.to_string());
+                }
+            }
+            if let Err(e) = fs::write(&led.brightness, &led.original) {
                 errors.push(e.to_string())
             }
         }
@@ -363,13 +418,34 @@ mod lifecycle_tests {
         fs::write(path.join("gear"), " ").unwrap();
         (
             Aux {
-                leds: vec![(path.join("led"), "3".into(), 10)],
+                leds: vec![RevLed {
+                    brightness: path.join("led"),
+                    original: "3".into(),
+                    max: 10,
+                    rgb: None,
+                }],
                 display: Some(path.join("gear")),
                 prev: None,
                 feedback: crate::device::FeedbackState::new(),
             },
             path,
         )
+    }
+    #[test]
+    fn rgb_shift_light_changes_colour_in_the_same_gear_and_restores() {
+        let (mut aux, path) = fixture();
+        let rgb = path.join("multi_intensity");
+        fs::write(&rgb, "0 0 1").unwrap();
+        aux.leds[0].max = 1;
+        aux.leds[0].rgb = Some((rgb.clone(), "0 0 1".into()));
+        for (rpm, expected) in [(1000., "0 1 0"), (5000., "1 1 0"), (6100., "1 0 0")] {
+            aux.update_rpm(2, rpm).unwrap();
+            assert_eq!(fs::read_to_string(&rgb).unwrap(), expected);
+            assert_eq!(fs::read_to_string(path.join("gear")).unwrap(), "2");
+            assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "1");
+        }
+        aux.restore().unwrap();
+        assert_eq!(fs::read_to_string(rgb).unwrap(), "0 0 1");
     }
     #[test]
     fn concurrent_fixtures_are_isolated() {
