@@ -62,7 +62,12 @@ fn solid_faces(
     let mut positions = Vec::new();
     for triangle in source.triangles {
         let points = triangle.map(|i| source.vertices[i as usize]);
-        if vertical_only && points.iter().all(|p| p[1] == points[0][1]) {
+        if vertical_only
+            && ((points[1][0] - points[0][0]) * (points[2][2] - points[0][2])
+                - (points[1][2] - points[0][2]) * (points[2][0] - points[0][0]))
+                .abs()
+                > 1e-10
+        {
             continue;
         }
         positions.extend(points.map(|p| p.map(|x| x as f32)));
@@ -96,6 +101,7 @@ pub fn course(
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
     t: Track,
+    version: u32,
 ) {
     let road = |diffuse, normal, arm, tint| StandardMaterial {
         base_color_texture: Some(repeat(assets, diffuse, false)),
@@ -179,10 +185,39 @@ pub fn course(
             } else {
                 &mut ribbons[slot]
             };
-            ribbon.span(t, [a, b], [(left, y), (right, y)], uv(left, right));
+            if (version >= 3 && slot == 1) || (version >= 4 && matches!(slot, 3 | 4)) {
+                let emit = |q: [[f64; 3]; 4], coords: [[f64; 2]; 4]| {
+                    let start = ribbon.vertices.len() as u32;
+                    ribbon.vertices.extend(q.map(|p| p.map(|v| v as f32)));
+                    ribbon.uv.extend(coords.map(|[u, v]| {
+                        [
+                            ((left + (right - left) * v) / 3.) as f32,
+                            (travelled + (next - travelled) * u as f32) / 3.,
+                        ]
+                    }));
+                    ribbon.indices.extend([
+                        start,
+                        start + 1,
+                        start + 2,
+                        start + 1,
+                        start + 3,
+                        start + 2,
+                    ]);
+                };
+                if slot == 1 {
+                    geometry::cobble_quads(t, a, b, left, right, emit);
+                } else {
+                    geometry::kerb_quads(t, a, b, left, right, emit);
+                }
+            } else {
+                ribbon.span(t, [a, b], [(left, y), (right, y)], uv(left, right));
+            }
         }
         for side in [-1., 1.] {
             let x = side * 5.36;
+            if version >= 4 && surface(t, mid, x) == Surface::Kerb {
+                continue;
+            }
             let y = geometry::height(t, mid, x) as f32 + 0.002;
             ribbons[3].span(
                 t,
@@ -214,7 +249,13 @@ pub fn course(
         double_sided: true,
         ..default()
     });
-    solid_faces(c, meshes, lip, geometry::RoadMesh::new(t), true);
+    solid_faces(
+        c,
+        meshes,
+        lip,
+        geometry::RoadMesh::with_version(t, version),
+        true,
+    );
     let grass = mats.add(StandardMaterial {
         base_color_texture: Some(repeat(assets, "alpine/meadow.png", false)),
         base_color: Color::srgb(0.70, 0.92, 0.57),

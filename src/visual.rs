@@ -155,7 +155,14 @@ fn setup(
         .expect("cuboid has UVs and normals");
     let cube = meshes.add(cube);
     let t = s.car.track;
-    circuit_art::course(&mut c, &mut meshes, &mut mats, &assets, t);
+    circuit_art::course(
+        &mut c,
+        &mut meshes,
+        &mut mats,
+        &assets,
+        t,
+        s.tape.geometry_version.unwrap_or(2),
+    );
     circuit_art::landscape(&mut c, &mut meshes, &mut mats, &assets, t);
     let mat = |m: &mut Assets<StandardMaterial>, rgb: [u8; 3]| {
         m.add(StandardMaterial {
@@ -869,7 +876,11 @@ fn controls(
         v.camera_mode = (v.camera_mode + 1) % 3;
         v.fixed_pose = None;
     }
-    if pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
+    let reset = pressed(KeyCode::KeyR) && !v.garage && s.replay.is_none();
+    if reset && s.simulation.is_some() {
+        let tick = s.car.tick;
+        s.tape.recoveries.insert(tick);
+    } else if reset && s.stream.is_none() {
         if let Err(e) = s.clear_forces_for_reset() {
             s.detail = e.to_string();
             s.done = true
@@ -887,6 +898,7 @@ fn controls(
             s.previous = s.car.clone();
             s.hash = blake3::Hasher::new();
             s.tape.inputs.clear();
+            s.tape.mixer_resets.clear();
             s.tape.changes.clear();
             s.tape.damping_changes.clear();
             let damping = s.damping;
@@ -1134,7 +1146,7 @@ fn draw(
             } else if s.pilot {
                 "Autopilot"
             } else {
-                "Driving    G  Garage"
+                "Driving    R  Recover    G  Garage"
             }
         );
         h.0 += &format!("\nNext   {}    ", car.track.next_segment(car.s));
@@ -1168,7 +1180,7 @@ fn draw(
                 car.slip,
                 s.prev.kind,
                 s.prev.gain,
-                s.calls
+                s.calls + s.worker.as_ref().map_or(0, |w| w.stats().uploads)
             );
             h.0 += &format!(
                 "\nBackend {:?}    Alignment clipped: {} ticks\n{}",
@@ -1199,6 +1211,12 @@ mod driving_view_tests {
         assert!(view.wait_for_wheel_focus(false, &mut s));
         assert!(!view.wait_for_wheel_focus(true, &mut s));
         assert!(view.garage && !s.armed);
+        s.resume().unwrap();
+        view.garage = false;
+        s.disarm().unwrap();
+        assert!(!view.wait_for_wheel_focus(false, &mut s));
+        assert!(!view.wait_for_wheel_focus(true, &mut s));
+        assert!(!s.armed);
     }
 
     #[test]

@@ -443,6 +443,9 @@ impl Settings {
             "--profile",
             &self.slot.to_string(),
         ]);
+        if s.opts.periodic_texture {
+            cmd.arg("--periodic-texture");
+        }
         if s.opts.legacy_physics {
             cmd.arg("--legacy-physics");
         }

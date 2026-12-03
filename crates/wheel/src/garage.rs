@@ -332,9 +332,33 @@ mod lifecycle_tests {
             ["rim:RPM1", "rim:RPM2", "rim:RPM10"].map(PathBuf::from)
         );
     }
-    fn fixture() -> (Aux, PathBuf) {
-        let path = std::env::temp_dir().join(format!("ftd-aux-{}", std::process::id()));
-        fs::create_dir_all(&path).unwrap();
+    struct FixturePath(PathBuf);
+    impl std::ops::Deref for FixturePath {
+        type Target = std::path::Path;
+        fn deref(&self) -> &Self::Target {
+            &self.0
+        }
+    }
+    impl Drop for FixturePath {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    fn fixture() -> (Aux, FixturePath) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = loop {
+            let path = std::env::temp_dir().join(format!(
+                "ftd-aux-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => break FixturePath(path),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("aux fixture: {e}"),
+            }
+        };
         fs::write(path.join("led"), "3").unwrap();
         fs::write(path.join("gear"), " ").unwrap();
         (
@@ -346,6 +370,14 @@ mod lifecycle_tests {
             },
             path,
         )
+    }
+    #[test]
+    fn concurrent_fixtures_are_isolated() {
+        let first = fixture();
+        let other = fixture();
+        assert_ne!(first.1.0, other.1.0);
+        drop(first);
+        assert!(other.1.join("gear").exists());
     }
     #[test]
     fn neutral_pause_resume_disarm_and_final_restore() {
@@ -373,6 +405,6 @@ mod lifecycle_tests {
         aux.restore().unwrap();
         assert_eq!(fs::read_to_string(path.join("led")).unwrap(), "3");
         drop(aux);
-        fs::remove_dir_all(path).unwrap();
+        drop(path);
     }
 }

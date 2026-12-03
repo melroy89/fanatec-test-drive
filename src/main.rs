@@ -1,4 +1,5 @@
 mod report;
+mod steering_feedback;
 use drive_sim as sim;
 use drive_wheel::{calibrate, device, garage, usb};
 #[cfg(feature = "visual")]
@@ -58,6 +59,7 @@ enum Command {
         expected: Vec<u8>,
     },
     Devices,
+    #[command(mut_arg("gain", |arg| arg.default_value("25")))]
     Play(Options),
     Run(Options),
     Replay {
@@ -135,6 +137,9 @@ struct Options {
     gain: u8,
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=11))]
     solo: Option<u8>,
+    /// Compare a dedicated sine slot for cobbles in current-physics evdev laps.
+    #[arg(long)]
+    periodic_texture: bool,
     #[arg(long)]
     rpm_leds: bool,
     #[arg(long)]
@@ -166,6 +171,14 @@ struct Options {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Tape {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ffb_revision: Option<u8>,
+    #[serde(default)]
+    mixer_resets: std::collections::BTreeSet<u64>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    recoveries: std::collections::BTreeSet<u64>,
+    #[serde(default)]
+    periodic_texture: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     physics: Option<physics::Config>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,11 +311,16 @@ impl PedalRange {
     }
 }
 struct Session {
+    mixer: steering_feedback::Mixer,
+    worker: Option<continuous::Worker>,
+    last_transport: continuous::Stats,
+    driver_identity: serde_json::Value,
     driving: DrivingState,
     resume_armed: bool,
     garage_sample: GarageSample,
     simulation: Option<physics::Simulator>,
     ghost_simulation: Option<physics::Simulator>,
+    ghost_recoveries: std::collections::BTreeSet<u64>,
     damping: [u8; 2],
     dead_degrees: u16,
     pedal_ranges: [PedalRange; 2],
@@ -350,12 +368,13 @@ struct Session {
 fn load(p: &Path) -> Result<Tape> {
     let t: Tape = serde_json::from_slice(&fs::read(p)?)?;
     ensure!(
-        (t.version == 1
-            || (t.version == physics::PHYSICS_VERSION
-                && t.geometry_version == Some(physics::GEOMETRY_VERSION)
-                && t.parameter_version == Some(physics::PARAMETER_VERSION)
-                && t.physics
-                    .is_some_and(|c| [240, 480].contains(&c.chassis_hz)
+        t.ffb_revision
+            .is_none_or(|v| matches!(v, 1 | steering_feedback::REVISION))
+            && (t.version == 1
+                || (t.version == physics::PHYSICS_VERSION
+                    && matches!(t.geometry_version, Some(2 | 3 | physics::GEOMETRY_VERSION))
+                    && t.parameter_version == Some(physics::PARAMETER_VERSION)
+                    && t.physics.is_some_and(|c| [240, 480].contains(&c.chassis_hz)
                         && [4, 8].contains(&c.rotational_steps))))
             && t.hz == HZ
             && !t.inputs.is_empty()
@@ -382,6 +401,7 @@ fn load(p: &Path) -> Result<Tape> {
 impl Session {
     fn new(mut opts: Options, replay: Option<Tape>, auto: bool) -> Result<Self> {
         if let Some(t) = &replay {
+            opts.periodic_texture = t.periodic_texture;
             opts.track = t.track;
             opts.gain = t.gain;
             opts.solo = t.solo;
@@ -519,13 +539,16 @@ impl Session {
         let armed = opts.backend != Backend::Trace;
         let pilot = auto || opts.pilot;
         let mut ghost_simulation = None;
+        let mut ghost_recoveries = Default::default();
         let ghost = opts.ghost.as_deref().map(load).transpose()?.map(|t| {
             let mut car = Car::new(t.track);
-            if let Some(config) = t.physics.filter(|_| t.version == 2) {
-                let sim = physics::Simulator::new(t.track, config);
+            if let Some(config) = t.physics.filter(|_| t.version == physics::PHYSICS_VERSION) {
+                let sim =
+                    physics::Simulator::with_geometry(t.track, config, t.geometry_version.unwrap());
                 car.dynamics = Some(sim.state.clone());
                 ghost_simulation = Some(sim);
             }
+            ghost_recoveries = t.recoveries;
             (car, t.inputs)
         });
         ensure!(
@@ -533,7 +556,7 @@ impl Session {
             "ghost track mismatch"
         );
         let config = if let Some(t) = &replay {
-            t.physics.filter(|_| t.version == 2)
+            t.physics.filter(|_| t.version == physics::PHYSICS_VERSION)
         } else if opts.legacy_physics {
             None
         } else {
@@ -545,7 +568,12 @@ impl Session {
                 ..Default::default()
             })
         };
-        let simulation = config.map(|c| physics::Simulator::new(track, c));
+        let geometry_version = replay
+            .as_ref()
+            .and_then(|t| t.geometry_version)
+            .unwrap_or(physics::GEOMETRY_VERSION);
+        let simulation =
+            config.map(|c| physics::Simulator::with_geometry(track, c, geometry_version));
         let mut car = Car::new(track);
         if let Some(sim) = &simulation {
             car.dynamics = Some(sim.state.clone());
@@ -553,12 +581,24 @@ impl Session {
         let previous = car.clone();
         let paused = opts.garage;
         output.begin()?;
+        let current_ffb = config.is_some()
+            && scenario == Scenario::Lap
+            && opts.backend != Backend::HidPid
+            && replay.as_ref().is_none_or(|t| t.ffb_revision.is_some());
+        let periodic_texture = opts.periodic_texture;
+        let driver_identity =
+            device::driver_identity(opts.device.as_deref().or(opts.wheel.as_deref()));
         let mut session = Self {
+            mixer: Default::default(),
+            worker: None,
+            last_transport: Default::default(),
+            driver_identity,
             driving: DrivingState::Driving,
             resume_armed: false,
             garage_sample: GarageSample::default(),
             simulation,
             ghost_simulation,
+            ghost_recoveries,
             damping: [100; 2],
             dead_degrees: 0,
             pedal_ranges: Default::default(),
@@ -572,8 +612,23 @@ impl Session {
             handbrake_inverted: false,
             clutch_inverted,
             tape: Tape {
+                ffb_revision: current_ffb.then(|| {
+                    replay
+                        .as_ref()
+                        .and_then(|t| t.ffb_revision)
+                        .unwrap_or(steering_feedback::REVISION)
+                }),
+                recoveries: replay
+                    .as_ref()
+                    .map(|t| t.recoveries.clone())
+                    .unwrap_or_default(),
+                mixer_resets: replay
+                    .as_ref()
+                    .map(|t| t.mixer_resets.clone())
+                    .unwrap_or_default(),
+                periodic_texture,
                 physics: config,
-                geometry_version: config.map(|_| physics::GEOMETRY_VERSION),
+                geometry_version: config.map(|_| geometry_version),
                 parameter_version: config.map(|_| physics::PARAMETER_VERSION),
                 damping_changes: replay
                     .as_ref()
@@ -585,7 +640,11 @@ impl Session {
                     .unwrap_or_default(),
                 gain,
                 solo,
-                version: if config.is_some() { 2 } else { 1 },
+                version: if config.is_some() {
+                    physics::PHYSICS_VERSION
+                } else {
+                    1
+                },
                 hz: HZ,
                 track,
                 scenario,
@@ -628,12 +687,25 @@ impl Session {
         }
         Ok(session)
     }
+    fn stop_continuous(&mut self) {
+        if let Some(mut worker) = self.worker.take() {
+            worker.stop();
+            self.last_transport = worker.stats();
+            self.calls += self.last_transport.uploads;
+            self.submissions += self.last_transport.submitted;
+        }
+        self.mixer = Default::default();
+        if self.tape.ffb_revision.is_some() && self.opts.record.is_some() {
+            self.tape.mixer_resets.insert(self.car.tick);
+        }
+    }
     fn disarm(&mut self) -> Result<()> {
         self.resume_armed = false;
         self.armed = false;
         self.shutdown_outputs(false)
     }
     fn shutdown_outputs(&mut self, pause: bool) -> Result<()> {
+        self.stop_continuous();
         let mut errors = vec![];
         for (n, output) in std::iter::once(&mut self.output)
             .chain(self.resistance.iter_mut())
@@ -683,6 +755,8 @@ impl Session {
     }
     #[cfg_attr(not(feature = "visual"), allow(dead_code))]
     fn clear_forces_for_reset(&mut self) -> Result<()> {
+        self.stop_continuous();
+
         self.last_send = None;
         self.last_phase = None;
         for output in std::iter::once(&mut self.output).chain(self.resistance.iter_mut()) {
@@ -885,6 +959,12 @@ impl Session {
         }
         self.previous = self.car.clone();
         let last = self.car.s;
+        if self.tape.recoveries.contains(&tick) {
+            self.clear_forces_for_reset()?;
+            if let Some(sim) = &mut self.simulation {
+                sim.recover(last);
+            }
+        }
         self.recovered = self
             .simulation
             .as_ref()
@@ -930,6 +1010,18 @@ impl Session {
             },
             _ => bench(tick),
         };
+        let mixed = self.tape.ffb_revision.is_some();
+        if mixed {
+            if self.tape.mixer_resets.contains(&tick) {
+                self.mixer = Default::default();
+            }
+            self.mixer.revision = self.tape.ffb_revision.unwrap();
+            self.mixer.sample(
+                &self.car,
+                self.simulation.as_ref().unwrap().parameters.trail,
+            );
+            e.level = self.mixer.level(self.opts.periodic_texture);
+        }
         e.gain = (u16::from(e.gain) * u16::from(self.opts.gain) / 100) as u8;
         if self.opts.solo.is_some_and(|k| k != e.kind) {
             e.gain = 0;
@@ -949,6 +1041,9 @@ impl Session {
         if let Some((g, inputs)) = &mut self.ghost {
             if let Some(i) = inputs.get(tick as usize) {
                 if let Some(sim) = &mut self.ghost_simulation {
+                    if self.ghost_recoveries.contains(&tick) {
+                        sim.recover(g.s);
+                    }
                     sim.tick(g, *i);
                 } else {
                     g.step(*i);
@@ -971,12 +1066,18 @@ impl Session {
         } else if self.opts.scenario == Scenario::Lap {
             [9, 10, 11]
                 .into_iter()
+                .filter(|kind| !mixed || *kind == 9)
                 .map(|kind| {
                     let ice = self.car.contacts.contains(&Surface::Ice);
                     let coeff = match kind {
                         9 => {
                             (1638. * (f64::from(self.damping[0]) / 100.)
-                                + self.car.speed * 70. * (f64::from(self.damping[1]) / 100.))
+                                + (if mixed {
+                                    self.car.speed.abs()
+                                } else {
+                                    self.car.speed
+                                }) * 70.
+                                    * (f64::from(self.damping[1]) / 100.))
                                 as i16
                         }
                         10 => 1638,
@@ -1004,6 +1105,16 @@ impl Session {
         } else {
             vec![]
         };
+        let cobbles = (mixed && self.opts.periodic_texture).then_some(Effect {
+            kind: 4,
+            coeff: 0,
+            level: (self.mixer.cobble_amplitude * 32767.).round() as i16,
+            period: self.mixer.period_ms,
+            gain: e.gain,
+        });
+        if let Some(effect) = cobbles {
+            self.hash.update(&serde_json::to_vec(&effect)?);
+        }
         self.hash.update(&serde_json::to_vec(&(
             &self.car,
             &e,
@@ -1019,7 +1130,28 @@ impl Session {
             self.hash.update(&serde_json::to_vec(cmd)?);
         }
         self.prev = e;
-        if self.armed && tick % 6 == 0 {
+        if mixed && self.armed {
+            if self.worker.is_none() {
+                self.worker = Some(continuous::Worker::new(
+                    self.opts.device.as_deref().unwrap(),
+                    self.opts.periodic_texture,
+                )?);
+            }
+            let frame = continuous::Frame {
+                tick,
+                rack: e,
+                mixed_level: self.mixer.level(false),
+                damper: conditions[0],
+                cobbles,
+            };
+            if let Err(err) = self.worker.as_ref().unwrap().publish(frame) {
+                eprintln!("Wheel output disarmed: {err}. Press F1 to rearm.");
+                self.disarm()?;
+                if self.last_transport.watchdog_stops == 0 || self.opts.headless {
+                    return Err(err);
+                }
+            }
+        } else if self.armed && tick % 6 == 0 {
             let now = Instant::now();
             if self
                 .last_send
@@ -1080,7 +1212,10 @@ impl Session {
                     .collect();
                 serde_json::json!({"tick":self.car.tick,"distance_m":self.car.metres,"channels":values})
             } else {
-                serde_json::json!({"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":self.submissions,"accepted_batches":self.calls,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":self.car.alignment_clipped})
+                let transport = self.worker.as_ref().map(|w| w.stats());
+                let submitted = self.submissions + transport.as_ref().map_or(0, |t| t.submitted);
+                let accepted = self.calls + transport.as_ref().map_or(0, |t| t.uploads);
+                serde_json::json!({"mixer":mixed.then_some(&self.mixer),"periodic_request":cobbles,"transport":transport,"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":submitted,"accepted_batches":accepted,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":if mixed {self.mixer.steering.abs()>0.9} else {self.car.alignment_clipped}})
             };
             serde_json::to_writer(&mut *f, &frame)?;
             writeln!(f)?
@@ -1184,7 +1319,7 @@ impl Session {
                 }
             }
         }
-        let summary = serde_json::json!({"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
+        let summary = serde_json::json!({"driver":self.driver_identity,"ffb_settings":self.tape.ffb_revision.map(steering_feedback::settings),"ffb_revision":self.tape.ffb_revision,"physics_version":self.tape.version,"periodic_texture":self.opts.periodic_texture,"last_continuous_session":self.last_transport,"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
         let json = serde_json::to_string_pretty(&summary)?;
         if let Some(p) = &self.opts.out {
             fs::write(p.join("summary.json"), &json)?

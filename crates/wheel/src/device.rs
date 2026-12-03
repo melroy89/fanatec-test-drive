@@ -7,6 +7,23 @@ use std::{
     os::fd::AsRawFd,
     path::{Path, PathBuf},
 };
+pub fn driver_identity(path: Option<&Path>) -> serde_json::Value {
+    let module = path.and_then(|p| p.canonicalize().ok()).and_then(|p| {
+        let name = p.file_name()?;
+        Path::new("/sys/class/input")
+            .join(name)
+            .join("device/device/driver/module")
+            .canonicalize()
+            .ok()
+    });
+    let attr = |name: &str| {
+        module
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p.join(name)).ok())
+            .map(|s| s.trim().to_owned())
+    };
+    serde_json::json!({"module":module.as_ref().and_then(|p|p.file_name()).and_then(|s|s.to_str()),"version":attr("version"),"srcversion":attr("srcversion"),"commit":null,"kernel":fs::read_to_string("/proc/sys/kernel/osrelease").ok().map(|s|s.trim().to_owned())})
+}
 pub fn nodes() -> Vec<PathBuf> {
     let mut out = vec![];
     for e in fs::read_dir("/sys/class/input")
@@ -184,6 +201,15 @@ impl OutputBackend {
         Ok(())
     }
     pub fn play(&mut self, e: Effect, signs: [bool; 2], playback: Playback) -> Result<()> {
+        self.write_effect(e, signs, playback, None)
+    }
+    fn write_effect(
+        &mut self,
+        e: Effect,
+        signs: [bool; 2],
+        playback: Playback,
+        continuous_start: Option<bool>,
+    ) -> Result<()> {
         if matches!(self,Self::Ev(_,id,k) if *id>=0 && *k!=e.kind)
             | matches!(self,Self::Pid(_,k,_) if *k!=0 && *k!=e.kind)
         {
@@ -276,7 +302,12 @@ impl OutputBackend {
                 ff.id = *id;
                 ff.type_ = kind;
                 ff.direction = 0x4000;
-                ff.replay.length = 200;
+                ff.replay.length = if continuous_start.is_some() {
+                    continuous::LEASE_MS
+                } else {
+                    200
+                };
+                let envelope = if continuous_start.is_some() { 0 } else { 12 };
                 let coeff = (i32::from(e.coeff) * i32::from(e.gain) / 100) as i16;
                 let level = (i32::from(e.level) * i32::from(e.gain) / 100) as i16;
                 // Linux ff_effect exposes its native union as aligned storage in libc.
@@ -286,13 +317,13 @@ impl OutputBackend {
                         let p = &mut *u.cast::<libc::ff_periodic_effect>();
                         p.waveform = wave;
                         p.period = e.period;
-                        p.envelope.attack_length = 12;
-                        p.envelope.fade_length = 12;
+                        p.envelope.attack_length = envelope;
+                        p.envelope.fade_length = envelope;
                         p.magnitude = level
                     } else if kind == 0x52 {
                         let p = &mut *u.cast::<libc::ff_constant_effect>();
-                        p.envelope.attack_length = 12;
-                        p.envelope.fade_length = 12;
+                        p.envelope.attack_length = envelope;
+                        p.envelope.fade_length = envelope;
                         p.level = level
                     } else {
                         let blocks = std::slice::from_raw_parts_mut(
@@ -305,8 +336,12 @@ impl OutputBackend {
                                     |v: i16| (i32::from(v) * i32::from(e.gain) / 100) as i16;
                                 c.right_coeff = scale(pair[0]);
                                 c.left_coeff = scale(pair[1]);
-                                c.right_saturation = 768;
-                                c.left_saturation = 768;
+                                c.right_saturation = if continuous_start.is_some() {
+                                    coeff.unsigned_abs()
+                                } else {
+                                    768
+                                };
+                                c.left_saturation = c.right_saturation;
                             }
                         } else {
                             let c = &mut blocks[0];
@@ -320,8 +355,12 @@ impl OutputBackend {
                             } else {
                                 coeff
                             };
-                            c.right_saturation = 768;
-                            c.left_saturation = 768;
+                            c.right_saturation = if continuous_start.is_some() {
+                                coeff.unsigned_abs()
+                            } else {
+                                768
+                            };
+                            c.left_saturation = c.right_saturation;
                         }
                     }
                     if libc::ioctl(d.as_raw_fd(), linux_raw_sys::ioctl::EVIOCSFF as _, &mut ff) < 0
@@ -331,6 +370,9 @@ impl OutputBackend {
                     *id = ff.id;
                 }
                 *k = e.kind;
+                if continuous_start == Some(false) {
+                    return Ok(());
+                }
                 d.send_events(&[InputEvent::new(
                     EventType::FORCEFEEDBACK.0,
                     *id as u16,
@@ -573,3 +615,5 @@ mod lifecycle_tests {
         );
     }
 }
+
+pub mod continuous;

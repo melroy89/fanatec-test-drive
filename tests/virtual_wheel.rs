@@ -240,3 +240,55 @@ fn linux_effect_lifecycle_disconnect_reconnect_and_watchdog() -> Result<()> {
     fs::remove_dir_all(dir)?;
     Ok(())
 }
+
+#[test]
+#[ignore = "requires writable /dev/uinput"]
+fn continuous_updates_renew_without_replaying_samples_and_stall_stops() -> Result<()> {
+    use drive_sim::Effect;
+    use drive_wheel::device::continuous::{Frame, Worker};
+    for slots in [2, 3] {
+        let mut wheel = Wheel::new(slots)?;
+        let mut output = Worker::new(&wheel.node, true)?;
+        let effect = Effect {
+            kind: 1,
+            coeff: 0,
+            level: 2000,
+            period: 0,
+            gain: 5,
+        };
+        for tick in 0..70 {
+            let frame = Frame {
+                tick,
+                rack: Effect {
+                    level: 2000 + tick as i16,
+                    ..effect
+                },
+                mixed_level: 1900 + tick as i16,
+                damper: Effect {
+                    kind: 9,
+                    coeff: 1200,
+                    ..effect
+                },
+                cobbles: Some(Effect {
+                    kind: 4,
+                    period: 60,
+                    level: 100,
+                    ..effect
+                }),
+            };
+            output.publish(frame)?;
+            thread::sleep(Duration::from_millis(8));
+        }
+        let active = output.stats();
+        ensure!(active.uploads > 40 && active.renewals >= 4 && active.missed == 0);
+        ensure!(active.starts < active.uploads / 2 && active.rack_id.is_some());
+        ensure!(active.fallback.is_some() == (slots == 2));
+        thread::sleep(Duration::from_millis(160));
+        let stopped = output.stats();
+        ensure!(stopped.fault.is_some() && stopped.watchdog_stops == 1);
+        output.stop();
+        let seen = wheel.disconnect()?;
+        ensure!(seen.erases == slots as usize && seen.starts.last() == Some(&0));
+    }
+    Ok(())
+}

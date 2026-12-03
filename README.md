@@ -34,12 +34,14 @@ wheel=/dev/input/by-id/usb-Fanatec_FANATEC_Wheel-event-joystick
 ./fanatec-test-drive calibrate "$wheel" wheel.json
 ```
 
-Close other force-feedback applications. This command uses the wheel and pedals for input, enables native Linux force feedback at 50% game gain and records your drive. Use a fresh recording filename for each lap you want to keep.
+Close other force-feedback applications. This command uses the wheel and pedals for input, enables native Linux force feedback at 5% game gain and records your drive. Use a fresh recording filename for each lap you want to keep.
 
 ```sh
 ./fanatec-test-drive play --wheel "$wheel" --calibration wheel.json \
-  --backend evdev --device "$wheel" --arm-hardware --gain 50 --record lap.ftd
+  --backend evdev --device "$wheel" --arm-hardware --gain 5 --record lap.ftd
 ```
+
+Current-physics evdev laps use front-tyre steering torque and contact-driven road detail. Begin qualification at **5%** game gain with Profile 1. Check restoring direction in both turns, hold a steady corner, then compare smooth asphalt, cobbles and a single kerb. For a matched comparison, add `--periodic-texture` to move cobbles to a dedicated sine slot; the game falls back to the mixed constant force if that slot is unavailable. Use `--telemetry --out <directory> --record <file>` for a reproducible drive. Full telemetry includes the mixer channels and the evdev worker’s most recent delivery. The summary records mixer settings and loaded module identity. Kernel acceptance and USB reports do not measure physical wheel torque.
 
 Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a recorded lap, you can use your own `.ftd` as the ghost. The HUD shows your time difference at the same track position once a complete reference lap is available. Gearing is automatic until you shift with a bound paddle.
 
@@ -52,7 +54,7 @@ Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a re
 | Enter | Resume force feedback after switching away from the game |
 | Space (hold) | Apply the handbrake when driving with the keyboard |
 | F1 | Toggle wheel forces while driving with force feedback selected |
-| R | Restart a live run with the current FFB setting (before a telemetry file has been opened) |
+| R | Recover to the track centre at your current position, including while recording. Legacy physics restarts an unlogged run. |
 | Esc | Finish and write the requested recording and results |
 
 ## Record and compare

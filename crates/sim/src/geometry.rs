@@ -90,8 +90,87 @@ pub struct RoadMesh {
     pub vertices: Vec<[f64; 3]>,
     pub triangles: Vec<[u32; 3]>,
 }
+/// Sample rounded stone courses on the existing ribbon, fading flush at its edges.
+pub fn cobble_quads(
+    t: Track,
+    a: f64,
+    b: f64,
+    l: f64,
+    r: f64,
+    mut emit: impl FnMut([[f64; 3]; 4], [[f64; 2]; 4]),
+) {
+    let corners = span(t, a, b, l, r);
+    let sample = |i: usize, j: usize| {
+        let u = i as f64 / 4.;
+        let v = j as f64 / 8.;
+        let station = a + (b - a) * u;
+        let x = l + (r - l) * v;
+        let edge = ((station.rem_euclid(LENGTH) - 120.5)
+            .min(179.5 - station.rem_euclid(LENGTH))
+            .min(5.5 - x.abs())
+            * 3.)
+            .clamp(0., 1.);
+        let phase = std::f64::consts::TAU * (station / 0.49 + 0.31 * (x * 3.1).sin());
+        let relief = edge * (0.00175 * phase.cos() + 0.00075 * (station * 7.9 + x * 3.6).cos());
+        let mut p = std::array::from_fn(|k| {
+            (corners[0][k] * (1. - v) + corners[1][k] * v) * (1. - u)
+                + (corners[2][k] * (1. - v) + corners[3][k] * v) * u
+        });
+        p[1] += relief;
+        (p, [u, v])
+    };
+    for i in 0..4 {
+        for j in 0..8 {
+            let q = [
+                sample(i, j),
+                sample(i, j + 1),
+                sample(i + 1, j),
+                sample(i + 1, j + 1),
+            ];
+            emit(q.map(|q| q.0), q.map(|q| q.1));
+        }
+    }
+}
+/// The painted strip rises from a flush inner bevel onto asymmetric ribs.
+pub fn kerb_quads(
+    t: Track,
+    a: f64,
+    b: f64,
+    l: f64,
+    r: f64,
+    mut emit: impl FnMut([[f64; 3]; 4], [[f64; 2]; 4]),
+) {
+    let offsets = [0., 0.30, r - l - 0.30, r - l];
+    let sample = |u: f64, offset: f64| {
+        let at = a + (b - a) * u;
+        let x = l + offset;
+        let across = ((x.abs() - 2.7) / 0.30)
+            .min((5.5 - x.abs()) / 0.30)
+            .clamp(0., 1.);
+        let ends = ((at - 240.) / 0.5).min((300. - at) / 0.5).clamp(0., 1.);
+        let ridge = if u <= 0.75 { u / 0.75 } else { (1. - u) / 0.25 };
+        (
+            vertex(t, at, x, 0.05 + ends * across * (0.024 + 0.016 * ridge)),
+            [u, offset / (r - l)],
+        )
+    };
+    for along in [0., 0.75, 1.].windows(2) {
+        for width in offsets.windows(2) {
+            let q = [
+                sample(along[0], width[0]),
+                sample(along[0], width[1]),
+                sample(along[1], width[0]),
+                sample(along[1], width[1]),
+            ];
+            emit(q.map(|q| q.0), q.map(|q| q.1));
+        }
+    }
+}
 impl RoadMesh {
     pub fn new(t: Track) -> Self {
+        Self::with_version(t, crate::physics::GEOMETRY_VERSION)
+    }
+    pub fn with_version(t: Track, version: u32) -> Self {
         let mut mesh = Self::default();
         let mut welded = std::collections::BTreeMap::new();
         let mut quad = |v: [[f64; 3]; 4]| {
@@ -111,12 +190,20 @@ impl RoadMesh {
             let a = n as f64 * step;
             let b = (n + 1) as f64 * step;
             for (l, r) in BANDS {
-                quad(span(t, a, b, l, r));
+                if version >= 4 && surface(t, (a + b) * 0.5, (l + r) * 0.5) == Surface::Kerb {
+                    kerb_quads(t, a, b, l, r, |q, _| quad(q));
+                } else if version >= 3
+                    && surface(t, (a + b) * 0.5, (l + r) * 0.5) == Surface::Cobbles
+                {
+                    cobble_quads(t, a, b, l, r, |q, _| quad(q));
+                } else {
+                    quad(span(t, a, b, l, r));
+                }
                 // Close longitudinal lips as well as lateral kerb faces.
                 if n > road_stations(t).start || !t.open_lane() {
                     let before = height(t, a - step * 0.5, (l + r) * 0.5);
                     let after = height(t, a + step * 0.5, (l + r) * 0.5);
-                    if before != after {
+                    if before != after && !(version >= 4 && (before == 0.09 || after == 0.09)) {
                         quad([
                             vertex(t, a, l, before),
                             vertex(t, a, r, before),
@@ -130,6 +217,8 @@ impl RoadMesh {
             for x in [-5.5, -2.7, 2.7, 5.5] {
                 let yl = height(t, (a + b) * 0.5, x - 0.01);
                 let yr = height(t, (a + b) * 0.5, x + 0.01);
+                let yl = if version >= 4 && yl == 0.09 { 0.05 } else { yl };
+                let yr = if version >= 4 && yr == 0.09 { 0.05 } else { yr };
                 if yl != yr {
                     quad([
                         vertex(t, a, x, yl),

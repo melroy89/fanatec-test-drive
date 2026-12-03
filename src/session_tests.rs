@@ -214,3 +214,28 @@ fn reset_stops_existing_forces_and_preserves_ffb_selection() {
         assert_eq!(s.output.counters().stops, stops + 1);
     }
 }
+
+#[test]
+fn recorded_track_recovery_preserves_the_timeline_and_replays() {
+    let mut live = session(false, true);
+    let input = Input {
+        gas: 0.6,
+        ..Default::default()
+    };
+    for _ in 0..300 {
+        live.step(input).unwrap();
+    }
+    let tick = live.car.tick;
+    let station = live.car.s;
+    live.tape.recoveries.insert(tick);
+    live.step(Input::default()).unwrap();
+    assert!(live.recovered);
+    assert_eq!(live.car.tick, tick + 1);
+    assert!(live.car.speed.abs() < 0.1 && (live.car.s - station).abs() < 0.1);
+    let expected = live.hash.finalize();
+    let mut playback = Session::new(live.opts, Some(live.tape), false).unwrap();
+    while !playback.done {
+        playback.step(Input::default()).unwrap();
+    }
+    assert_eq!(playback.hash.finalize(), expected);
+}

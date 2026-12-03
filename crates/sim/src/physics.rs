@@ -8,7 +8,7 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 2;
+pub const GEOMETRY_VERSION: u32 = 4;
 pub const PARAMETER_VERSION: u32 = 1;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
@@ -120,6 +120,8 @@ pub struct WheelState {
     pub load: f64,
     pub force: [f64; 3],
     pub aligning: f64,
+    #[serde(skip)] // Transient mixer input; preserve legacy tape hashes.
+    pub grip_demand: f64,
     pub slip_angle: f64,
     pub bristle: [f64; 2],
     pub tread_c: f64,
@@ -147,6 +149,7 @@ impl Default for WheelState {
             load: 0.,
             force: [0.; 3],
             aligning: 0.,
+            grip_demand: 0.,
             slip_angle: 0.,
             bristle: [0.; 2],
             tread_c: 20.,
@@ -214,6 +217,7 @@ struct Contact {
     distance: f64,
 }
 pub struct Simulator {
+    geometry_version: u32,
     pub config: Config,
     pub parameters: Parameters,
     pub state: VehicleState,
@@ -306,13 +310,16 @@ impl Simulator {
         self.track
     }
     pub fn new(track: Track, config: Config) -> Self {
+        Self::with_geometry(track, config, GEOMETRY_VERSION)
+    }
+    pub fn with_geometry(track: Track, config: Config, version: u32) -> Self {
         assert!([240, 480].contains(&config.chassis_hz));
         assert!([4, 8].contains(&config.rotational_steps));
         let parameters = Parameters::for_vehicle(config.vehicle);
         let step = LENGTH / geometry::STATIONS as f64;
         let mut bodies = RigidBodySet::new();
         let mut colliders = ColliderSet::new();
-        let mesh = RoadMesh::new(track);
+        let mesh = RoadMesh::with_version(track, version);
         let flags = TriMeshFlags::MERGE_DUPLICATE_VERTICES | TriMeshFlags::FIX_INTERNAL_EDGES;
         let road = colliders.insert(
             ColliderBuilder::trimesh_with_flags(
@@ -430,6 +437,7 @@ impl Simulator {
         let mut queries = QueryPipeline::new();
         queries.update(&colliders);
         let mut this = Self {
+            geometry_version: version,
             config,
             parameters,
             state: VehicleState::default(),
@@ -648,6 +656,7 @@ impl Simulator {
             let mut tire_support = 0.;
             w.force = [0.; 3];
             w.aligning = 0.;
+            w.grip_demand = 0.;
             w.road_velocity = [0.; 3];
             w.load = 0.;
             if let Some(h) = hit {
@@ -690,6 +699,7 @@ impl Simulator {
                     let mut mu = match mat {
                         Surface::Ice => 0.17,
                         Surface::Cobbles => 0.73,
+                        Surface::Kerb if self.geometry_version >= 4 => 0.88,
                         Surface::Grass => 0.48,
                         _ => 1.,
                     };
@@ -710,6 +720,7 @@ impl Simulator {
                     mu *= (1. - 0.00004 * (w.tread_c - 70.).powi(2)).clamp(0.7, 1.);
                     let limit = mu * tire_support;
                     let magnitude = fx.hypot(fy);
+                    w.grip_demand = magnitude / limit.max(1.);
                     if magnitude > limit && magnitude > 0. {
                         let k = limit / magnitude;
                         fx *= k;
@@ -1153,6 +1164,50 @@ mod qualification {
         }
     }
     #[test]
+    fn cobbles_reach_the_tyre_footprint_and_suspension() {
+        let response = |version| {
+            let track = Track::Proving;
+            let mut s = Simulator::with_geometry(track, Config::default(), version);
+            let mut c = Car::new(track);
+            s.recover(135.);
+            for _ in 0..360 {
+                s.tick(
+                    &mut c,
+                    Input {
+                        brake: 1.,
+                        clutch: 1.,
+                        ..Default::default()
+                    },
+                );
+            }
+            launch(&mut s, 12.);
+            let mut loads = vec![];
+            let mut lengths = vec![];
+            for _ in 0..120 {
+                s.tick(
+                    &mut c,
+                    Input {
+                        clutch: 1.,
+                        ..Default::default()
+                    },
+                );
+                let w = &s.state.wheels[0];
+                assert_eq!(w.material, Some(Surface::Cobbles));
+                loads.push(w.load);
+                lengths.push(w.length);
+            }
+            let span = |v: &[f64]| {
+                v.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+                    - v.iter().copied().fold(f64::INFINITY, f64::min)
+            };
+            (span(&loads[30..]), span(&lengths[30..]))
+        };
+        let flat = response(2);
+        let stones = response(GEOMETRY_VERSION);
+        eprintln!("flat vs cobble (load N, suspension m) {flat:?} {stones:?}");
+        assert!(stones.0 > flat.0 + 100. && stones.1 > flat.1 + 0.0002);
+    }
+    #[test]
     fn mirrored_turns_follow_geometric_radius_at_ten_kmh() {
         let mut results = vec![];
         for sign in [-1., 1.] {
@@ -1280,10 +1335,10 @@ mod world_tests {
             assert!(h.n.dot(&V::y()) > 0.999999);
         }
         // Kerb lips are intentionally preserved, including their vertical faces.
-        for (x, y) in [(2.6, 0.05), (2.8, 0.09)] {
+        for (x, y) in [(2.6, 0.05), (2.8, 0.058)] {
             let p = geometry::vertex(Track::Circuit, 260., x, 2.);
             let h = s.contact(Point3::from(p), -V::y(), 3.).unwrap();
-            assert!((h.p.y - y).abs() < 1e-8);
+            assert!((h.p.y - y).abs() < 0.001);
         }
     }
     #[test]
@@ -1723,8 +1778,28 @@ mod boundary_tests {
     }
 
     #[test]
-    fn finite_width_and_longitudinal_footprints_detect_partial_kerb_support() {
+    fn tyre_footprint_climbs_the_bevel_tracks_ribs_and_drops_back_to_asphalt() {
         let sim = Simulator::new(Track::Proving, Config::default());
+        let sample = |s, x| {
+            let p = geometry::vertex(Track::Proving, s, x, 1.);
+            sim.footprint(Point3::from(p), -V::y(), V::z(), V::x(), 2.)
+                .unwrap()
+                .p
+                .y
+        };
+        for side in [-1., 1.] {
+            let asphalt = sample(260., side * 2.5);
+            let edge = sample(260., side * 2.7);
+            let trough = sample(260., side * 3.3);
+            let crest = sample(260.375, side * 3.3);
+            assert!(asphalt < edge && edge < trough && crest - trough > 0.005);
+            assert!((sample(300.2, side * 3.3) - asphalt).abs() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn finite_width_and_longitudinal_footprints_detect_partial_kerb_support() {
+        let sim = Simulator::with_geometry(Track::Proving, Config::default(), 3);
         let cast = |station, x| {
             let origin = Point3::from(geometry::vertex(Track::Proving, station, x, 1.));
             let centre = sim.contact(origin, -V::y(), 2.).unwrap();
