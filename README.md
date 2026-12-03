@@ -41,6 +41,7 @@ Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a re
 | Tab | Show telemetry. H selects a signal and D switches between the last 10 seconds and 100 metres |
 | G | Open the garage. With a wheel in manual play, K calibrates axes and P binds paddles for this session. Both disarm forces |
 | [ / ] or F | Adjust game gain or cycle the solo effect during live play |
+| Enter | Resume force feedback after switching away from the game |
 | Space | Disarm wheel forces for the rest of the session |
 | R | Restart a live run before a telemetry file has been opened |
 | Esc | Finish and write the requested recording and results |

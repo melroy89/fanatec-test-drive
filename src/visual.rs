@@ -19,6 +19,7 @@ struct FrameStats(Vec<f32>);
 #[derive(Resource, Default)]
 pub(super) struct View {
     bonnet: bool,
+    focus_disarmed: bool,
     pub(super) engineering: bool,
     pub(super) garage: bool,
     inventory: String,
@@ -353,13 +354,14 @@ fn animate_wheels(
 fn drive(
     mut s: NonSendMut<Session>,
     mut instruments: ResMut<Instruments>,
-    view: Res<View>,
+    mut view: ResMut<View>,
     keys: Res<ButtonInput<KeyCode>>,
     w: Query<&Window, With<PrimaryWindow>>,
 ) {
     if s.armed && !w.single().is_ok_and(|w| w.focused) {
         // Wait for the first focus before sending. Losing focus during playback disarms.
         if s.last_send.is_some() {
+            view.focus_disarmed = true;
             if let Err(e) = s.disarm() {
                 s.detail = e.to_string();
                 s.done = true;
@@ -401,6 +403,7 @@ fn controls(
     mut v: ResMut<View>,
     mut instruments: ResMut<Instruments>,
     k: Res<ButtonInput<KeyCode>>,
+    window: Query<&Window, With<PrimaryWindow>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if player_finished_lane(&s) {
@@ -408,6 +411,16 @@ fn controls(
             exit.write(AppExit::Success);
         }
         return;
+    }
+    if v.focus_disarmed
+        && !s.done
+        && !v.garage
+        && k.just_pressed(KeyCode::Enter)
+        && window.single().is_ok_and(|w| w.focused)
+    {
+        s.last_send = None;
+        s.armed = true;
+        v.focus_disarmed = false;
     }
     if k.just_pressed(KeyCode::KeyG) {
         v.garage = !v.garage;
@@ -436,6 +449,7 @@ fn controls(
     }
     if v.garage && s.wheel.is_some() && s.replay.is_none() && !s.pilot {
         if k.just_pressed(KeyCode::KeyK) || k.just_pressed(KeyCode::KeyP) {
+            v.focus_disarmed = false;
             if let Err(e) = s.disarm() {
                 s.detail = e.to_string();
                 s.done = true;
@@ -578,6 +592,7 @@ fn controls(
         v.bonnet = !v.bonnet
     }
     if k.just_pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
+        v.focus_disarmed = false;
         if let Err(e) = s.disarm() {
             s.detail = e.to_string();
             s.done = true
@@ -599,6 +614,7 @@ fn controls(
         }
     }
     if k.just_pressed(KeyCode::Space) {
+        v.focus_disarmed = false;
         if let Err(e) = s.disarm() {
             s.detail = e.to_string();
             s.done = true
@@ -787,6 +803,8 @@ fn draw(
             },
             if s.armed {
                 "Wheel output ON"
+            } else if v.focus_disarmed {
+                "Wheel output paused    Enter to resume"
             } else {
                 "Wheel output OFF"
             },
