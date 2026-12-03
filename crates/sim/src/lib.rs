@@ -1,0 +1,351 @@
+use serde::{Deserialize, Serialize};
+use std::f64::consts::TAU;
+pub const HZ: u32 = 120;
+pub const DT: f64 = 1. / 120.;
+pub const LENGTH: f64 = 480.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
+pub enum Track {
+    #[default]
+    Circuit,
+    Proving,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Surface {
+    Asphalt,
+    Cobbles,
+    Kerb,
+    Ice,
+    Grass,
+}
+pub fn section(s: f64) -> usize {
+    (s.rem_euclid(LENGTH) / 60.) as usize
+}
+pub fn label(s: f64) -> &'static str {
+    [
+        "Start straight",
+        "Sweeper",
+        "Cobblestones",
+        "Slalom",
+        "Kerb lane",
+        "Ice",
+        "Split grip",
+        "Braking zone",
+    ][section(s)]
+}
+// A closed Catmull–Rom centreline. The metric converts world travel to track parameter.
+pub fn point(t: Track, s: f64) -> [f64; 2] {
+    if t == Track::Proving {
+        return [0., s];
+    }
+    let knots = [
+        [0., 0.],
+        [0., 60.],
+        [25., 90.],
+        [55., 82.],
+        [64., 50.],
+        [86., 30.],
+        [70., -24.],
+        [29., -48.],
+        [0., -60.],
+        [0., -28.],
+    ];
+    let f = s.rem_euclid(LENGTH) * knots.len() as f64 / LENGTH;
+    let i = f.floor() as usize;
+    let u = f.fract();
+    let n = knots.len();
+    let sample = |j: usize| {
+        let a = knots[(i + n - 1) % n][j];
+        let b = knots[i % n][j];
+        let c = knots[(i + 1) % n][j];
+        let d = knots[(i + 2) % n][j];
+        0.5 * ((2. * b)
+            + (-a + c) * u
+            + (2. * a - 5. * b + 4. * c - d) * u * u
+            + (-a + 3. * b - 3. * c + d) * u * u * u)
+    };
+    [sample(0), sample(1)]
+}
+pub fn direction(t: Track, s: f64) -> f64 {
+    let [x, z] = point(t, s - 0.01);
+    let [u, v] = point(t, s + 0.01);
+    (u - x).atan2(v - z)
+}
+pub fn world(t: Track, s: f64, x: f64) -> [f64; 2] {
+    let [a, b] = point(t, s);
+    let h = direction(t, s);
+    [a + x * h.cos(), b - x * h.sin()]
+}
+fn wrap(a: f64) -> f64 {
+    (a + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI
+}
+pub fn surface(s: f64, x: f64) -> Surface {
+    if x.abs() > 5.5 {
+        return Surface::Grass;
+    }
+    match section(s) {
+        2 => Surface::Cobbles,
+        4 if x.abs() > 2.7 => Surface::Kerb,
+        5 => Surface::Ice,
+        6 if x > 0. => Surface::Ice,
+        _ => Surface::Asphalt,
+    }
+}
+impl Surface {
+    fn grip(self) -> f64 {
+        match self {
+            Self::Ice => 0.17,
+            Self::Cobbles => 0.73,
+            Self::Grass => 0.48,
+            _ => 1.,
+        }
+    }
+}
+#[derive(Clone, Copy, Default, Serialize, Deserialize, Debug)]
+pub struct Input {
+    pub steer: f64,
+    pub gas: f64,
+    pub brake: f64,
+    pub shift: i8,
+}
+#[derive(Clone, Copy, Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct Effect {
+    pub kind: u8,
+    pub coeff: i16,
+    pub level: i16,
+    pub period: u16,
+    pub gain: u8,
+}
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Car {
+    pub tick: u64,
+    pub s: f64,
+    pub x: f64,
+    pub yaw: f64,
+    pub rate: f64,
+    pub speed: f64,
+    pub lateral: f64,
+    pub slip: [f64; 4],
+    pub contacts: [Surface; 4],
+    pub gear: u8,
+    pub track: Track,
+    pub manual: bool,
+    pub metres: f64,
+    #[serde(skip)]
+    pub alignment_clipped: bool,
+}
+impl Car {
+    pub fn new(track: Track) -> Self {
+        Self {
+            tick: 0,
+            s: 0.,
+            x: 0.,
+            yaw: 0.,
+            rate: 0.,
+            speed: 0.,
+            lateral: 0.,
+            slip: [0.; 4],
+            contacts: [Surface::Asphalt; 4],
+            gear: 1,
+            track,
+            manual: false,
+            metres: 0.,
+            alignment_clipped: false,
+        }
+    }
+    fn curve(&self) -> f64 {
+        wrap(direction(self.track, self.s + 0.5) - direction(self.track, self.s - 0.5))
+            / self.metric()
+    }
+    fn metric(&self) -> f64 {
+        let a = point(self.track, self.s - 0.5);
+        let b = point(self.track, self.s + 0.5);
+        (b[0] - a[0]).hypot(b[1] - a[1])
+    }
+    pub fn pilot(&self) -> Input {
+        let target = match section(self.s) {
+            4 => 3.1,
+            3 => 1.3 * (self.s * 0.12).sin(),
+            _ => 0.,
+        };
+        let v = if matches!(section(self.s), 5 | 6) {
+            7.
+        } else {
+            11.
+        };
+        Input {
+            steer: ((self.curve() * 2.6).atan() / 0.48 + (target - self.x) * 0.13
+                - self.yaw * 1.7
+                - self.lateral * 0.03)
+                .clamp(-1., 1.),
+            gas: ((v - self.speed) * 0.5).clamp(0., 1.),
+            brake: ((self.speed - v) * 0.25).clamp(0., 1.),
+            shift: 0,
+        }
+    }
+    pub fn step(&mut self, i: Input) -> Effect {
+        let steer = i.steer.clamp(-1., 1.) * 0.48;
+        let mut fy = 0.;
+        let mut fx = 0.;
+        let mut moment = 0.;
+        let mut front = 0.;
+        for (n, (z, x)) in [(1.3, -0.8), (1.3, 0.8), (-1.3, -0.8), (-1.3, 0.8)]
+            .into_iter()
+            .enumerate()
+        {
+            let mat = surface(
+                self.s + (z * self.yaw.cos() - x * self.yaw.sin()) / self.metric(),
+                self.x + x * self.yaw.cos() + z * self.yaw.sin(),
+            );
+            self.contacts[n] = mat;
+            let angle = if n < 2 { steer } else { 0. };
+            let slip = angle - (self.lateral + self.rate * z).atan2(self.speed.max(1.));
+            self.slip[n] = slip;
+            let load = 1_200. * 9.81 / 4.;
+            let limit = load * mat.grip();
+            let drive =
+                ((1700. - 70. * self.gear as f64) * i.gas - 4200. * i.brake).clamp(-limit, limit);
+            let side = (slip * 12_000.).clamp(
+                -(limit * limit - drive * drive).max(0.).sqrt(),
+                (limit * limit - drive * drive).max(0.).sqrt(),
+            ) * self.speed.min(1.);
+            fy += side;
+            fx += drive;
+            moment += z * side - x * drive;
+            if n < 2 {
+                front += side
+            }
+        }
+        let curvature = self.curve();
+        let metric = self.metric();
+        self.speed = (self.speed
+            + DT * (fx / 1200. - 0.09 * self.speed - 0.004 * self.speed.powi(2)))
+        .clamp(0., 50.);
+        self.rate += (moment / 1900. - self.rate * 1.8) * DT;
+        self.lateral += (fy / 1200. - self.rate * self.speed - self.lateral * 1.4) * DT;
+        let travel = (self.speed * self.yaw.cos() - self.lateral * self.yaw.sin()).max(0.) * DT;
+        self.metres += travel;
+        self.s += travel / metric;
+        self.yaw = wrap(self.yaw + self.rate * DT - curvature * travel);
+        self.x = (self.x + DT * (self.speed * self.yaw.sin() + self.lateral * self.yaw.cos()))
+            .clamp(-16., 16.);
+        if i.shift != 0 {
+            self.manual = true
+        }
+        self.gear = if !self.manual {
+            (1. + self.speed / 7.).min(6.) as u8
+        } else {
+            (self.gear as i8 + i.shift).clamp(1, 6) as u8
+        };
+        self.tick += 1;
+        let kerbs = self
+            .contacts
+            .iter()
+            .filter(|s| **s == Surface::Kerb)
+            .count();
+        let cobbles = self
+            .contacts
+            .iter()
+            .filter(|s| **s == Surface::Cobbles)
+            .count();
+        let rough = kerbs + cobbles > 0;
+        self.alignment_clipped = !rough && (front * 0.05).abs() > 384.;
+        if rough {
+            // Physical feature spacing sets passage frequency. Partial contact reduces amplitude.
+            let (spacing, level) = if kerbs > 0 {
+                (0.65, 160 + kerbs * 50)
+            } else {
+                (0.22, 60 + cobbles * 35)
+            };
+            Effect {
+                kind: 4,
+                coeff: 0,
+                level: if self.speed > 0.2 { level as i16 } else { 0 },
+                period: (1000. * spacing / self.speed.max(0.1)).clamp(20., 1000.) as u16,
+                gain: 100,
+            }
+        } else {
+            Effect {
+                kind: 1,
+                coeff: 0,
+                level: (-front * 0.05).clamp(-384., 384.) as i16,
+                period: 0,
+                gain: 100,
+            }
+        }
+    }
+}
+pub fn bench(tick: u64) -> Effect {
+    let n = tick / 60;
+    Effect {
+        kind: [9, 10, 11, 8, 1, 3, 4, 5, 6, 7][(n / 6 % 10) as usize],
+        coeff: 3277,
+        level: 240,
+        period: 75,
+        gain: [0, 50, 50, 100, 50, 0][(n % 6) as usize],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn lap_exercises_all_surfaces_and_stays_on_course() {
+        let mut car = Car::new(Track::Circuit);
+        let mut visited = [false; 4];
+        for _ in 0..18000 {
+            let input = car.pilot();
+            car.step(input);
+            for c in car.contacts {
+                match c {
+                    Surface::Asphalt => visited[0] = true,
+                    Surface::Cobbles => visited[1] = true,
+                    Surface::Kerb => visited[2] = true,
+                    Surface::Ice => visited[3] = true,
+                    Surface::Grass => {}
+                }
+            }
+            assert!(car.x.abs() < 5.5);
+            if car.s >= LENGTH {
+                break;
+            }
+        }
+        assert!(car.s >= LENGTH && visited == [true; 4]);
+    }
+    #[test]
+    fn texture_frequency_tracks_speed_and_surface() {
+        let sample = |s, x, speed| {
+            let mut car = Car::new(Track::Proving);
+            car.s = s;
+            car.x = x;
+            car.speed = speed;
+            car.step(Input::default())
+        };
+        let slow = sample(150., 0., 4.);
+        let fast = sample(150., 0., 8.);
+        let kerb = sample(265., 2.8, 8.);
+        assert!((i32::from(slow.period) - 2 * i32::from(fast.period)).abs() <= 1);
+        assert!(kerb.period > fast.period && kerb.level > fast.level);
+        assert_eq!(sample(150., 0., 0.).level, 0);
+    }
+    #[test]
+    fn ice_braking_and_one_sided_kerbs() {
+        let mut dry = Car::new(Track::Proving);
+        dry.speed = 10.;
+        let mut ice = dry.clone();
+        ice.s = 330.;
+        let brake = Input {
+            brake: 1.,
+            ..Default::default()
+        };
+        for _ in 0..60 {
+            dry.step(brake);
+            ice.step(brake);
+        }
+        assert!(ice.speed > dry.speed + 1.);
+        dry.s = 265.;
+        dry.x = 2.8;
+        dry.step(Input::default());
+        assert_ne!(dry.contacts[0], dry.contacts[1]);
+    }
+}

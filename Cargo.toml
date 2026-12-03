@@ -1,0 +1,27 @@
+[package]
+name = "fanatec-test-drive"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+drive-sim={path="crates/sim"}
+drive-wheel={path="crates/wheel"}
+anyhow = "1"
+clap = {version="4",features=["derive"]}
+serde = {version="1",features=["derive"]}
+serde_json = {version="1",features=["float_roundtrip"]}
+blake3 = "1"
+evdev = "0.13.2"
+ctrlc = "3"
+bevy = {version="=0.20.1",optional=true,default-features=false,features=["std","default_app","bevy_winit","x11","multi_threaded","3d_bevy_render","bevy_gltf","bevy_ui_render","default_font","png","keyboard"]}
+
+[features]
+default=["visual"]
+visual=["dep:bevy"]
+
+[profile.dev]
+debug=0
+
+[workspace]
+members=["crates/sim","crates/wheel"]
+resolver="3"

@@ -1,0 +1,170 @@
+use anyhow::{Context, Result, ensure};
+use evdev::Device;
+use serde::{Deserialize, Serialize};
+use std::io::{self, Write};
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Calibration {
+    pub axes: [u16; 3],
+    pub low: [i32; 3],
+    pub high: [i32; 3],
+    pub center: i32,
+    pub inverted: [bool; 3],
+}
+type Axes = Vec<(u16, i32, i32, i32)>;
+#[derive(Default)]
+pub struct Wizard {
+    samples: Vec<Axes>,
+}
+impl Wizard {
+    pub fn prompt(&self) -> &'static str {
+        [
+            "Centre the steering and release the pedals",
+            "Turn fully right",
+            "Turn fully left",
+            "Centre the wheel and press only the accelerator fully",
+            "Release the accelerator and press only the brake fully",
+        ][self.samples.len()]
+    }
+    pub fn sample(&mut self, device: &Device) -> Result<Option<Calibration>> {
+        self.samples.push(
+            device
+                .get_absinfo()?
+                .map(|(c, a)| (c.0, a.value(), a.minimum(), a.maximum()))
+                .collect(),
+        );
+        if self.samples.len() < 5 {
+            return Ok(None);
+        }
+        let samples = std::mem::take(&mut self.samples);
+        Calibration::from_samples(&samples).map(Some)
+    }
+}
+impl Calibration {
+    pub fn capture(d: &Device) -> Result<Self> {
+        let mut wizard = Wizard::default();
+        loop {
+            print!("{} then press Enter. ", wizard.prompt());
+            io::stdout().flush()?;
+            ensure!(
+                io::stdin().read_line(&mut String::new())? > 0,
+                "calibration cancelled"
+            );
+            if let Some(cal) = wizard.sample(d)? {
+                return Ok(cal);
+            }
+        }
+    }
+    fn from_samples(samples: &[Axes]) -> Result<Self> {
+        let base = &samples[0];
+        let mut cal = Self {
+            axes: [0; 3],
+            low: [0; 3],
+            high: [0; 3],
+            center: 0,
+            inverted: [false; 3],
+        };
+        for (n, now) in [&samples[1], &samples[3], &samples[4]]
+            .into_iter()
+            .enumerate()
+        {
+            let (a, b) = now
+                .iter()
+                .zip(base)
+                .filter(|(a, _)| !cal.axes[..n].contains(&a.0))
+                .max_by(|(a, b), (c, d)| {
+                    let frac = |a: &(u16, i32, i32, i32), b: &(u16, i32, i32, i32)| {
+                        (a.1 - b.1).abs() as f64 / (a.3 - a.2).max(1) as f64
+                    };
+                    frac(a, b).total_cmp(&frac(c, d))
+                })
+                .context("axis missing")?;
+            ensure!((a.1 - b.1).abs() > (a.3 - a.2) / 5, "insufficient movement");
+            cal.axes[n] = a.0;
+            cal.inverted[n] = a.1 < b.1;
+            if n == 0 {
+                let left = &samples[2];
+                let endpoint = left
+                    .iter()
+                    .find(|x| x.0 == a.0)
+                    .context("steering axis missing")?
+                    .1;
+                cal.low[n] = a.1.min(endpoint);
+                cal.high[n] = a.1.max(endpoint);
+                cal.center = b.1
+            } else {
+                cal.low[n] = a.1.min(b.1);
+                cal.high[n] = a.1.max(b.1)
+            }
+        }
+        cal.validate()?;
+        Ok(cal)
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            self.low.iter().zip(self.high).all(|(a, b)| *a < b)
+                && self.low[0] < self.center
+                && self.center < self.high[0],
+            "invalid calibration range"
+        );
+        Ok(())
+    }
+    pub fn value(&self, n: usize, raw: i32) -> f64 {
+        let raw = raw.clamp(self.low[n], self.high[n]);
+        if n == 0 {
+            let delta = f64::from(raw) - f64::from(self.center);
+            let span = if delta < 0. {
+                self.center - self.low[0]
+            } else {
+                self.high[0] - self.center
+            };
+            delta / f64::from(span) * if self.inverted[n] { -1. } else { 1. }
+        } else {
+            let v = f64::from(raw - self.low[n]) / f64::from(self.high[n] - self.low[n]);
+            if self.inverted[n] { 1. - v } else { v }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn axes(steer: i32, gas: i32, brake: i32) -> Axes {
+        [(0, steer), (1, gas), (5, brake)]
+            .map(|(code, value)| (code, value, 0, 1000))
+            .to_vec()
+    }
+    #[test]
+    fn wizard_maps_inverted_steering_and_independent_pedals() {
+        let samples = [
+            axes(480, 1000, 0),
+            axes(50, 1000, 0),
+            axes(990, 1000, 0),
+            axes(480, 10, 0),
+            axes(480, 1000, 980),
+        ];
+        let profile = Calibration::from_samples(&samples).unwrap();
+        assert_eq!(profile.axes, [0, 1, 5]);
+        assert_eq!(
+            [
+                profile.value(0, 990),
+                profile.value(0, 480),
+                profile.value(0, 50)
+            ],
+            [-1., 0., 1.]
+        );
+        assert_eq!([profile.value(1, 1000), profile.value(1, 10)], [0., 1.]);
+        assert_eq!([profile.value(2, 0), profile.value(2, 980)], [0., 1.]);
+    }
+
+    #[test]
+    fn wizard_rejects_an_unmoved_pedal() {
+        let samples = [
+            axes(500, 0, 0),
+            axes(1000, 0, 0),
+            axes(0, 0, 0),
+            axes(500, 900, 0),
+            axes(500, 0, 0),
+        ];
+        assert!(Calibration::from_samples(&samples).is_err());
+    }
+}

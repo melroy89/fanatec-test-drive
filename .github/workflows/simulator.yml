@@ -1,0 +1,14 @@
+name: Native simulator
+on: [push, pull_request]
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable
+      - run: cargo +stable test --workspace --locked --no-default-features
+      - run: cargo +stable build --locked --no-default-features
+      - run: |
+          target/debug/fanatec-test-drive run --headless --scenario regression-suite --out /tmp/drive --record /tmp/run.ftd
+          target/debug/fanatec-test-drive replay /tmp/run.ftd --headless --out /tmp/replay
+          target/debug/fanatec-test-drive compare /tmp/drive /tmp/replay

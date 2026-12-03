@@ -1,0 +1,16 @@
+/target/
+
+# Session recordings, calibration and generated reports
+*.ftd
+!/reference-lap.ftd
+/wheel.json
+summary.json
+frames.json
+telemetry.jsonl
+*.usbmon
+!/crates/wheel/tests/fixtures/*.usbmon
+/time.svg
+/distance.svg
+
+# Both GLBs already embed the source colour map
+/assets/Textures/colormap.png
