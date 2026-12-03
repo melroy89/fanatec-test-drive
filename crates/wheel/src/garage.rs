@@ -24,7 +24,7 @@ pub fn root(event: &Path) -> Result<PathBuf> {
 #[derive(Serialize)]
 pub struct Garage {
     attributes: BTreeMap<String, String>,
-    tuning: BTreeMap<String, String>,
+    pub tuning: BTreeMap<String, String>,
     leds: Vec<PathBuf>,
     display: bool,
     rumble: bool,
@@ -160,18 +160,7 @@ impl Drop for Aux {
 pub fn tune(event: &Path, name: &str, value: i32) -> Result<String> {
     let base = root(event)?;
     let path = base.join("ftec_tuning").join(base.file_name().unwrap());
-    let (min, max, step) = match name {
-        "SLOT" => (1, 5, 1),
-        "FF" | "NDP" | "NFR" | "NIN" | "FUL" => (0, 100, 1),
-        "SHO" | "FEI" | "brF" => (0, 100, 10),
-        "BLI" => (0, 101, 1),
-        "FFS" | "advanced_mode" => (0, 1, 1),
-        "DRI" => (-5, 3, 1),
-        "FOR" | "SPR" | "DPR" => (0, 120, 10),
-        "INT" => (0, 20, 1),
-        "ACP" => (1, 4, 1),
-        _ => anyhow::bail!("unknown tuning setting"),
-    };
+    let (min, max, step) = bounds(name).context("unknown tuning setting")?;
     ensure!(
         (min..=max).contains(&value) && value % step == 0,
         "expected {min}..{max} in steps of {step}"
@@ -190,4 +179,20 @@ pub fn tune(event: &Path, name: &str, value: i32) -> Result<String> {
         "driver accepted the write but readback differs; previous value was {}",
         prior.trim()
     )
+}
+
+pub fn bounds(name: &str) -> Option<(i32, i32, i32)> {
+    Some(match name {
+        "SEN" => (90, 2530, 1),
+        "SLOT" => (1, 5, 1),
+        "FF" | "NDP" | "NFR" | "NIN" | "FUL" => (0, 100, 1),
+        "SHO" | "FEI" | "brF" => (0, 100, 10),
+        "BLI" => (0, 101, 1),
+        "FFS" | "advanced_mode" => (0, 1, 1),
+        "DRI" => (-5, 3, 1),
+        "FOR" | "SPR" | "DPR" => (0, 120, 10),
+        "INT" => (0, 20, 1),
+        "ACP" => (1, 4, 1),
+        _ => return None,
+    })
 }

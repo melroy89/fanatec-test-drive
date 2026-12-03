@@ -12,7 +12,7 @@ From the extracted Linux package, run:
 ./fanatec-test-drive play
 ```
 
-Press **G** for the garage, or launch directly into it with `play --garage`. Click **Drive**, **Wheel** or **Data** to configure your next session, learn bindings or record telemetry. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. **F6** saves the current drive and starts your selection.
+Press **G** for the garage, or launch directly into it with `play --garage`. Use **Drive** for session setup, **Wheel** for bindings, **Response** for the game’s steering dead zone (degrees either side of centre), total steering lock and static or speed-dependent damping, and **Data** for telemetry. Response settings are saved per wheel profile. **Base** reads the connected driver’s tuning settings. Select a setting, adjust the pending value and click **Apply to wheelbase** to disarm feedback, write it and check the readback. FF is a percentage of the wheelbase’s available force. The driver does not report calibrated torque in Nm. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. **F6** saves the current drive and starts your selection.
 
 Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. The default `trace` backend lets you drive without a wheel. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
 

@@ -150,6 +150,8 @@ struct Options {
 #[derive(Clone, Serialize, Deserialize)]
 struct Tape {
     #[serde(default)]
+    damping_changes: std::collections::BTreeMap<u64, [u8; 2]>,
+    #[serde(default)]
     changes: std::collections::BTreeMap<u64, (u8, Option<u8>)>,
     gain: u8,
     solo: Option<u8>,
@@ -217,6 +219,10 @@ fn bench_phase(scenario: Scenario, tick: u64) -> BenchPhase {
     }
 }
 struct Session {
+    damping: [u8; 2],
+    dead_degrees: u16,
+    lock_degrees: u16,
+    physical_degrees: u16,
     car: Car,
     opts: Options,
     tape: Tape,
@@ -397,9 +403,17 @@ impl Session {
         );
         output.begin()?;
         Ok(Self {
+            damping: [100; 2],
+            dead_degrees: 0,
+            lock_degrees: 0,
+            physical_degrees: 900,
             car: Car::new(track),
             opts,
             tape: Tape {
+                damping_changes: replay
+                    .as_ref()
+                    .map(|t| t.damping_changes.clone())
+                    .unwrap_or_default(),
                 changes: replay
                     .as_ref()
                     .map(|t| t.changes.clone())
@@ -463,6 +477,9 @@ impl Session {
             return Ok(());
         }
         let tick = self.car.tick;
+        if let Some(v) = self.tape.damping_changes.get(&tick) {
+            self.damping = *v;
+        }
         if let Some(&(gain, solo)) = self.tape.changes.get(&tick) {
             self.opts.gain = gain;
             self.opts.solo = solo;
@@ -480,6 +497,22 @@ impl Session {
         } else {
             keys
         };
+        if (self.dead_degrees != 0 || self.lock_degrees != 0)
+            && self.wheel.is_some()
+            && !self.pilot
+            && self.replay.is_none()
+        {
+            let lock = if self.lock_degrees == 0 {
+                self.physical_degrees
+            } else {
+                self.lock_degrees
+            };
+            let half = f64::from(lock) / 2.;
+            let dead = f64::from(self.dead_degrees);
+            let degrees = self.input.steer.abs() * f64::from(self.physical_degrees) / 2.;
+            self.input.steer =
+                self.input.steer.signum() * ((degrees - dead) / (half - dead)).clamp(0., 1.);
+        }
         if !self.pilot && self.replay.is_none() {
             if let Some(w) = &self.wheel {
                 if self.opts.paddles.len() == 2 {
@@ -575,7 +608,11 @@ impl Session {
                 .map(|kind| {
                     let ice = self.car.contacts.contains(&Surface::Ice);
                     let coeff = match kind {
-                        9 => (1638. + self.car.speed * 70.) as i16,
+                        9 => {
+                            (1638. * (f64::from(self.damping[0]) / 100.)
+                                + self.car.speed * 70. * (f64::from(self.damping[1]) / 100.))
+                                as i16
+                        }
                         10 => 1638,
                         _ => {
                             if ice {

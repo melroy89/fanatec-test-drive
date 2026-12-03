@@ -15,6 +15,12 @@ pub struct Settings {
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Bindings {
+    #[serde(default)]
+    damping: Option<[u8; 2]>,
+    #[serde(default)]
+    dead_degrees: u16,
+    #[serde(default)]
+    lock_degrees: u16,
     calibration: Option<calibrate::Calibration>,
     paddles: Vec<u16>,
 }
@@ -38,6 +44,9 @@ pub fn save(s: &Session) -> Result<()> {
         .0;
     let path = profile(device, s.opts.profile)?;
     let data = Bindings {
+        damping: Some(s.damping),
+        dead_degrees: s.dead_degrees,
+        lock_degrees: s.lock_degrees,
         calibration: s.calibration.clone(),
         paddles: s.opts.paddles.clone(),
     };
@@ -49,12 +58,37 @@ pub fn save(s: &Session) -> Result<()> {
 }
 pub fn load(s: &mut Session) -> Result<()> {
     let Some(w) = &s.wheel else { return Ok(()) };
+    if let Some(range) = s
+        .opts
+        .wheel
+        .as_deref()
+        .and_then(|p| garage::root(p).ok())
+        .and_then(|p| fs::read_to_string(p.join("range")).ok())
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|n| *n >= 90)
+    {
+        s.physical_degrees = range;
+    }
     let path = profile(&w.0, s.opts.profile)?;
     let bytes = match fs::read(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
     let data: Bindings = serde_json::from_slice(&bytes)?;
+    ensure!(
+        data.dead_degrees <= 20
+            && (data.lock_degrees == 0 || (90..=2520).contains(&data.lock_degrees)),
+        "invalid steering response"
+    );
+    if s.replay.is_none()
+        && let Some(v) = data.damping
+    {
+        ensure!(v.iter().all(|n| *n <= 100), "invalid damping");
+        s.damping = v;
+        s.tape.damping_changes.insert(0, v);
+    }
+    s.dead_degrees = data.dead_degrees;
+    s.lock_degrees = data.lock_degrees;
     if let Some(cal) = data.calibration {
         cal.validate()?;
         if s.calibration.is_none()

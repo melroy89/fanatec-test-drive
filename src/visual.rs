@@ -701,6 +701,9 @@ fn controls(
             s.hash = blake3::Hasher::new();
             s.tape.inputs.clear();
             s.tape.changes.clear();
+            s.tape.damping_changes.clear();
+            let damping = s.damping;
+            s.tape.damping_changes.insert(0, damping);
             s.tape.gain = s.opts.gain;
             s.tape.solo = s.opts.solo;
             s.laps.clear();

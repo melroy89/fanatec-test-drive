@@ -6,6 +6,8 @@ pub(super) enum Page {
     #[default]
     Drive,
     Wheel,
+    Response,
+    Base,
     Data,
 }
 impl Page {
@@ -13,6 +15,8 @@ impl Page {
         match self {
             Self::Drive => "Drive setup",
             Self::Wheel => "Wheel & pedals",
+            Self::Response => "Game response",
+            Self::Base => "Wheelbase tuning",
             Self::Data => "Telemetry",
         }
     }
@@ -34,6 +38,10 @@ pub(super) struct Note;
 pub(super) struct Heading;
 #[derive(Resource, Default)]
 pub(super) struct Menu {
+    items: Vec<(String, i32)>,
+    index: usize,
+    draft: i32,
+    status: String,
     page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
@@ -136,6 +144,8 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             for (p, name) in [
                 (Page::Drive, "Drive"),
                 (Page::Wheel, "Wheel"),
+                (Page::Response, "Response"),
+                (Page::Base, "Base"),
                 (Page::Data, "Data"),
             ] {
                 row(nav, &font, None, Action::Tab(p), name);
@@ -187,6 +197,14 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Drive, KeyCode::F3, "Controller"),
             (Page::Drive, KeyCode::F4, "Driving mode"),
             (Page::Drive, KeyCode::F5, "Binding profile"),
+            (Page::Response, KeyCode::KeyA, "Static damping"),
+            (Page::Response, KeyCode::KeyB, "Dynamic damping"),
+            (Page::Base, KeyCode::KeyJ, "Driver setting"),
+            (Page::Base, KeyCode::Minus, "Decrease value"),
+            (Page::Base, KeyCode::Equal, "Increase value"),
+            (Page::Base, KeyCode::KeyV, "Apply to wheelbase"),
+            (Page::Response, KeyCode::KeyZ, "Steering dead zone"),
+            (Page::Response, KeyCode::KeyL, "Game steering lock"),
             (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
             (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
             (Page::Wheel, KeyCode::Enter, "Capture position"),
@@ -252,7 +270,7 @@ fn available(key: KeyCode, s: &Session, v: &View) -> bool {
 }
 pub(super) fn interact(
     mut menu: ResMut<Menu>,
-    s: NonSend<Session>,
+    mut s: NonSendMut<Session>,
     v: Res<View>,
     w: Single<&Window, With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
@@ -271,13 +289,16 @@ pub(super) fn interact(
     if k.just_pressed(KeyCode::Tab) {
         menu.page = match menu.page {
             Page::Drive => Page::Wheel,
-            Page::Wheel => Page::Data,
+            Page::Wheel => Page::Response,
+            Page::Response => Page::Base,
+            Page::Base => Page::Data,
             Page::Data => Page::Drive,
         };
     }
     if k.just_pressed(KeyCode::KeyK) || k.just_pressed(KeyCode::KeyP) {
         menu.page = Page::Wheel;
     }
+    let before = menu.page;
     let page = menu.page;
     for (row, node, tr, mut bg) in &mut rows {
         if row.0.is_some_and(|p| p != page) {
@@ -308,6 +329,99 @@ pub(super) fn interact(
             match row.1 {
                 Action::Tab(p) => menu.page = p,
                 Action::Key(key) => menu.clicked = Some(key),
+            }
+        }
+    }
+    let clicked = menu.clicked;
+    let pressed = |key| k.just_pressed(key) || clicked == Some(key);
+    if menu.page == Page::Response
+        && s.wheel.is_some()
+        && s.replay.is_none()
+        && (pressed(KeyCode::KeyZ)
+            || pressed(KeyCode::KeyL)
+            || pressed(KeyCode::KeyA)
+            || pressed(KeyCode::KeyB))
+    {
+        for (i, key) in [KeyCode::KeyA, KeyCode::KeyB].into_iter().enumerate() {
+            if pressed(key) {
+                s.damping[i] = (s.damping[i] + 10) % 110;
+                let tick = s.car.tick;
+                let v = s.damping;
+                s.tape.damping_changes.insert(tick, v);
+            }
+        }
+        if pressed(KeyCode::KeyZ) {
+            s.dead_degrees = (s.dead_degrees + 1) % 21;
+        }
+        if pressed(KeyCode::KeyL) {
+            let locks = [0, 180, 270, 360, 540, 720, 900, 1080, 1440, 1800, 2520];
+            let i = locks.iter().position(|v| *v == s.lock_degrees).unwrap_or(0);
+            s.lock_degrees = locks[(i + 1) % locks.len()];
+        }
+        if let Err(e) = drive_settings::save(&s) {
+            menu.status = e.to_string();
+        }
+    }
+    if menu.page == Page::Base {
+        let next = pressed(KeyCode::KeyJ);
+        let minus = pressed(KeyCode::Minus);
+        let plus = pressed(KeyCode::Equal);
+        let apply = pressed(KeyCode::KeyV);
+        if before != Page::Base
+            || k.just_pressed(KeyCode::Tab)
+            || next
+            || apply
+            || menu.items.is_empty() && menu.status.is_empty()
+        {
+            if apply {
+                if let (Some(path), Some((name, _))) =
+                    (s.opts.wheel.clone(), menu.items.get(menu.index))
+                {
+                    menu.status = match s
+                        .disarm()
+                        .and_then(|_| garage::tune(&path, name, menu.draft))
+                    {
+                        Ok(msg) => msg,
+                        Err(e) => e.to_string(),
+                    };
+                }
+            }
+            menu.items = s
+                .opts
+                .wheel
+                .as_deref()
+                .and_then(|p| garage::root(p).ok())
+                .map(|r| {
+                    garage::snapshot(&r)
+                        .tuning
+                        .into_iter()
+                        .filter_map(|(n, v)| Some((n, v.parse().ok()?)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if menu.items.is_empty() {
+                menu.status = "No tuning settings exposed for the active wheel.".into();
+            } else {
+                menu.index = (menu.index + usize::from(next)) % menu.items.len();
+                menu.draft = menu.items[menu.index].1;
+            }
+            if let Some(range) = s
+                .opts
+                .wheel
+                .as_deref()
+                .and_then(|p| garage::root(p).ok())
+                .and_then(|r| fs::read_to_string(r.join("range")).ok())
+                .and_then(|v| v.trim().parse::<u16>().ok())
+                .filter(|v| *v >= 90)
+            {
+                s.physical_degrees = range;
+            }
+        }
+        if let Some((name, _)) = menu.items.get(menu.index) {
+            if let Some((lo, hi, step)) = garage::bounds(name) {
+                let step = if name == "SEN" { 10 } else { step };
+                menu.draft =
+                    (menu.draft + step * (i32::from(plus) - i32::from(minus))).clamp(lo, hi);
             }
         }
     }
@@ -391,6 +505,53 @@ pub(super) fn labels(
             match key {
                 KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => set.value(*key),
                 KeyCode::F6 => "F6".into(),
+                KeyCode::KeyA => format!("{}%", s.damping[0]),
+                KeyCode::KeyB => format!("{}%", s.damping[1]),
+                KeyCode::KeyZ => format!("{}° each side", s.dead_degrees),
+                KeyCode::KeyL => {
+                    if s.lock_degrees == 0 {
+                        format!("Match base · {}°", s.physical_degrees)
+                    } else {
+                        format!("{}°", s.lock_degrees)
+                    }
+                }
+                KeyCode::KeyJ => menu
+                    .items
+                    .get(menu.index)
+                    .map(|(name, _)| {
+                        format!(
+                            "{}  {}",
+                            name,
+                            match name.as_str() {
+                                "FF" => "Force strength (%)",
+                                "SEN" => "Rotation (degrees)",
+                                "NDP" => "Natural damping",
+                                "NFR" => "Natural friction",
+                                "NIN" => "Natural inertia",
+                                "INT" => "Interpolation",
+                                "FUL" => "FullForce",
+                                "FFS" => "Force scaling",
+                                "brF" => "Brake force",
+                                "SPR" => "Spring strength",
+                                "DPR" => "Damper strength",
+                                "FEI" => "Force intensity",
+                                "SLOT" => "Tuning preset",
+                                "FOR" => "Force strength",
+                                "BLI" => "Brake indicator",
+                                "SHO" => "Vibration",
+                                "DRI" => "Drift mode",
+                                "ACP" => "Analogue paddles",
+                                _ => "",
+                            }
+                        )
+                    })
+                    .unwrap_or_default(),
+                KeyCode::Minus | KeyCode::Equal => menu.draft.to_string(),
+                KeyCode::KeyV => menu
+                    .items
+                    .get(menu.index)
+                    .map(|(_, v)| format!("Current {}   /   Set {}", v, menu.draft))
+                    .unwrap_or_default(),
                 KeyCode::KeyG => String::new(),
                 KeyCode::KeyK => "K".into(),
                 KeyCode::KeyP => "P".into(),
@@ -438,6 +599,20 @@ pub(super) fn labels(
                         v.logging_message.clone()
                     }
                 }
+                Page::Response => {
+                    if s.wheel.is_some() {
+                        format!(
+                            "Game profile {} · Physical steering travel {}°",
+                            s.opts.profile, s.physical_degrees
+                        )
+                    } else {
+                        "Select a wheel to configure its response.".into()
+                    }
+                }
+                Page::Base => format!(
+                    "{}\nApply writes this setting to the physical base and checks its readback.",
+                    menu.status
+                ),
                 Page::Data => {
                     if !v.logging_message.is_empty() {
                         v.logging_message.clone()
