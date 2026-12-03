@@ -107,6 +107,7 @@ pub fn run(mut s: Session) -> anyhow::Result<()> {
                 garage_menu::layout,
                 garage_menu::labels,
                 garage_menu::meters,
+                garage_menu::live_inputs,
                 circuit_art::face_trees,
                 instruments::graph,
             )

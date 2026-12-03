@@ -192,6 +192,14 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                 });
             }
         });
+        c.spawn((
+            LiveInputs,
+            text(&font, "", 17., Color::WHITE),
+            Node {
+                display: Display::None,
+                ..default()
+            },
+        ));
         for (page, key, label) in [
             (Page::Drive, KeyCode::F2, "Course"),
             (Page::Drive, KeyCode::F3, "Controller"),
@@ -697,5 +705,83 @@ pub(super) fn meters(
                 Display::None
             };
         }
+    }
+}
+
+#[derive(Component)]
+pub(super) struct LiveInputs;
+pub(super) fn live_inputs(
+    s: NonSend<Session>,
+    menu: Res<Menu>,
+    view: Res<View>,
+    mut last: Local<Vec<u16>>,
+    mut recent: Local<String>,
+    mut panel: Single<(&mut Node, &mut Text), With<LiveInputs>>,
+) {
+    let (node, label) = &mut *panel;
+    let Some(wheel) = s
+        .wheel
+        .as_ref()
+        .filter(|_| view.garage && menu.page == Page::Wheel)
+    else {
+        node.display = Display::None;
+        return;
+    };
+    node.display = Display::Flex;
+    let device = &wheel.0;
+    let (Ok(axes), Ok(keys)) = (device.get_absinfo(), device.get_key_state()) else {
+        label.0 = "Wheel input unavailable".into();
+        return;
+    };
+    let axes: Vec<_> = axes
+        .map(|(code, info)| {
+            let name = match code.0 {
+                0 => "X".into(),
+                1 => "Y".into(),
+                2 => "Z".into(),
+                3 => "RX".into(),
+                4 => "RY".into(),
+                5 => "RZ".into(),
+                6 => "Throttle".into(),
+                7 => "Rudder".into(),
+                16 => "Hat X".into(),
+                17 => "Hat Y".into(),
+                n => format!("ABS {n}"),
+            };
+            format!(
+                "{name}  {} [{}..{}]",
+                info.value(),
+                info.minimum(),
+                info.maximum()
+            )
+        })
+        .collect();
+    let held: Vec<_> = keys.iter().map(|k| k.0).collect();
+    let button = |id: u16| format!("{:?} ({id})", evdev::KeyCode(id));
+    for id in held.iter().filter(|id| !last.contains(id)) {
+        *recent = format!("{} pressed", button(*id));
+    }
+    for id in last.iter().filter(|id| !held.contains(id)) {
+        *recent = format!("{} released", button(*id));
+    }
+    let names = held
+        .iter()
+        .copied()
+        .map(button)
+        .collect::<Vec<_>>()
+        .join(", ");
+    *last = held;
+    let rows = axes
+        .chunks(3)
+        .map(|a| a.join("     "))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let display = format!(
+        "Live axes · raw value [range]\n{rows}\nHeld   {}\nLast   {}",
+        if names.is_empty() { "None" } else { &names },
+        if recent.is_empty() { "—" } else { &recent }
+    );
+    if label.0 != display {
+        label.0 = display;
     }
 }
