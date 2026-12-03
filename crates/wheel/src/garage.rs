@@ -206,9 +206,14 @@ impl Aux {
         } else {
             (ratio * self.leds.len() as f64).round() as usize
         };
-        let stage = if rgb_active && ratio >= 6000. / 7000. {
+        let previous_stage = self.prev.as_ref().map_or(0, |(_, _, stage)| *stage);
+        // Keep a 200 RPM release band so a steady engine near a threshold
+        // does not flicker between adjacent colours.
+        let red_threshold = if previous_stage == 2 { 5800. } else { 6000. };
+        let yellow_threshold = if previous_stage >= 1 { 4600. } else { 4800. };
+        let stage = if rgb_active && ratio >= red_threshold / 7000. {
             2
-        } else if rgb_active && ratio >= 4800. / 7000. {
+        } else if rgb_active && ratio >= yellow_threshold / 7000. {
             1
         } else {
             0
@@ -244,14 +249,21 @@ impl Aux {
                     }
                 }
             }
-            if let Err(e) = fs::write(
-                &led.brightness,
-                if i < lit { led.max } else { 0 }.to_string(),
-            ) {
+            if self
+                .prev
+                .as_ref()
+                .is_none_or(|(_, old, _)| (i < *old) != (i < lit))
+                && let Err(e) = fs::write(
+                    &led.brightness,
+                    if i < lit { led.max } else { 0 }.to_string(),
+                )
+            {
                 errors.push(e.to_string());
             }
         }
-        if let Some(path) = &self.display {
+        if self.prev.as_ref().is_none_or(|(old, _, _)| old != &gear)
+            && let Some(path) = &self.display
+        {
             if let Err(e) = fs::write(path, &gear) {
                 errors.push(e.to_string());
             }
@@ -446,6 +458,24 @@ mod lifecycle_tests {
         }
         aux.restore().unwrap();
         assert_eq!(fs::read_to_string(rgb).unwrap(), "0 0 1");
+    }
+    #[test]
+    fn digit_and_rgb_changes_touch_only_the_changed_output() {
+        let (mut aux, path) = fixture();
+        let rgb = path.join("multi_intensity");
+        aux.leds[0].rgb = Some((rgb.clone(), "0 0 0".into()));
+        aux.update_rpm(3, 6100.).unwrap();
+        fs::remove_file(path.join("gear")).unwrap();
+        fs::remove_file(path.join("led")).unwrap();
+        aux.update_rpm(3, 5900.).unwrap();
+        assert_eq!(fs::read_to_string(&rgb).unwrap(), "10 0 0");
+        aux.update_rpm(3, 5500.).unwrap();
+        assert_eq!(fs::read_to_string(&rgb).unwrap(), "10 10 0");
+        assert!(!path.join("gear").exists());
+        fs::remove_file(&rgb).unwrap();
+        aux.update_rpm(4, 5500.).unwrap();
+        assert_eq!(fs::read_to_string(path.join("gear")).unwrap(), "4");
+        assert!(!rgb.exists() && !path.join("led").exists());
     }
     #[test]
     fn concurrent_fixtures_are_isolated() {
