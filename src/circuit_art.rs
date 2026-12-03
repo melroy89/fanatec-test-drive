@@ -25,7 +25,7 @@ impl Ribbon {
             }
         }
         self.indices
-            .extend([start, start + 2, start + 1, start + 1, start + 2, start + 3]);
+            .extend([start, start + 1, start + 2, start + 1, start + 3, start + 2]);
     }
     fn spawn(
         self,
@@ -375,13 +375,13 @@ pub fn landscape(
         Mesh3d(meshes.add(Plane3d::default().mesh().size(10., 27.))),
         MeshMaterial3d(apron),
         Transform::from_translation(pos(t, at, -12., 0.015))
-            .with_rotation(Quat::from_rotation_y(drive_sim::direction(t, at) as f32)),
+            .with_rotation(Quat::from_rotation_y(-drive_sim::direction(t, at) as f32)),
     ));
 
     c.spawn((
         WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/pit-garages.glb"))),
         Transform::from_translation(pos(t, at, -13., 0.)).with_rotation(Quat::from_rotation_y(
-            drive_sim::direction(t, at) as f32 + std::f32::consts::FRAC_PI_2,
+            -drive_sim::direction(t, at) as f32 - std::f32::consts::FRAC_PI_2,
         )),
     ));
 }

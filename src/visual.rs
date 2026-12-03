@@ -83,7 +83,8 @@ pub fn run(s: Session) -> anyhow::Result<()> {
 }
 pub(super) fn pos(t: Track, s: f64, x: f64, y: f32) -> Vec3 {
     let [a, b] = world(t, s, x);
-    Vec3::new(a as f32, y, b as f32)
+    // In the chase view, forward is +Z and driver-right is -X.
+    Vec3::new(-a as f32, y, b as f32)
 }
 fn setup(
     mut c: Commands,
@@ -117,7 +118,7 @@ fn setup(
                 .with_scale(size),
         ));
     };
-    let a = direction(t, 0.) as f32;
+    let a = -direction(t, 0.) as f32;
     for row in 0..2 {
         for col in 0..20 {
             if (row + col) % 2 == 0 {
@@ -131,8 +132,15 @@ fn setup(
         }
     }
     // Three, two and one stripe boards mark the approach to the braking sector.
-    for (at, stripes) in [(390., 3), (405., 2), (420., 1)] {
-        let angle = direction(t, at) as f32;
+    let braking_point = if t == Track::Handling {
+        // Hairpin entry lies after both 32 m quarter-turns.
+        142. + 32. * std::f64::consts::PI
+    } else {
+        435.
+    };
+    for (distance, stripes) in [(45., 3), (30., 2), (15., 1)] {
+        let at = braking_point - distance;
+        let angle = -direction(t, at) as f32;
         for side in [-1., 1.] {
             let origin = pos(t, at, side * 6.4, 1.3);
             block(
@@ -336,7 +344,7 @@ fn animate_wheels(
         tr.rotation = match part {
             // The authored chassis uses Z up and its axle runs along local X.
             WheelAnimation::Steering(rest) => {
-                Quat::from_rotation_z(s.input.steer as f32 * 0.48) * *rest
+                Quat::from_rotation_z(-s.input.steer as f32 * 0.48) * *rest
             }
             WheelAnimation::Rolling => Quat::from_rotation_x((metres / 0.385) as f32),
         };
@@ -371,6 +379,16 @@ fn drive(
         instruments.record(&s);
     }
 }
+fn player_finished_lane(s: &Session) -> bool {
+    s.done
+        && !s.pilot
+        && s.replay.is_none()
+        && s.car.track.open_lane()
+        && s.opts.scenario == Scenario::Lap
+        && !s.laps.is_empty()
+        && s.detail.is_empty()
+}
+
 fn controls(
     mut s: NonSendMut<Session>,
     mut v: ResMut<View>,
@@ -378,6 +396,12 @@ fn controls(
     k: Res<ButtonInput<KeyCode>>,
     mut exit: MessageWriter<AppExit>,
 ) {
+    if player_finished_lane(&s) {
+        if k.just_pressed(KeyCode::Escape) || k.just_pressed(KeyCode::Enter) {
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
     if k.just_pressed(KeyCode::KeyG) {
         v.garage = !v.garage;
         if v.garage {
@@ -639,7 +663,7 @@ fn draw(
         interp(last.x, car.x),
         0.051,
     );
-    let heading = |c: &Car| direction(c.track, c.s) as f32 + c.yaw as f32;
+    let heading = |c: &Car| -(direction(c.track, c.s) + c.yaw) as f32;
     let change = heading(car) - heading(last);
     let a = heading(last) + change.sin().atan2(change.cos()) * alpha as f32;
     let f = Vec3::new(a.sin(), 0., a.cos());
@@ -653,7 +677,7 @@ fn draw(
                 tr.translation = pos(g.track, g.s, g.x, 0.051);
                 // Fade the silhouette out as the two cars coincide.
                 tr.scale = Vec3::splat(((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.));
-                tr.rotation = Quat::from_rotation_y(direction(g.track, g.s) as f32 + g.yaw as f32)
+                tr.rotation = Quat::from_rotation_y(-((direction(g.track, g.s) + g.yaw) as f32))
             }
         } else if camera.is_some() {
             let eye = if v.bonnet {
@@ -668,6 +692,14 @@ fn draw(
         display.0 = format!("{:03.0}  km/h    /    G{}", car.speed * 3.6, car.gear);
     }
     if let Ok(mut h) = hud.single_mut() {
+        if player_finished_lane(&s) {
+            h.0 = format!(
+                "FINISH    /    {:.2} s\n{:.0} m    •    Enter or Esc to close",
+                car.tick as f64 * DT,
+                car.metres
+            );
+            return;
+        }
         if v.garage {
             h.0 = format!(
                 "Garage     G to return\n{}\nWheel input    {}\nForce output    {:?}  |  {}\nGame gain    {}%  [ / ] to adjust\nSolo effect    {:?}   F to cycle\n{}\nR restarts an unlogged drive. Space stops hardware output.",
@@ -759,7 +791,7 @@ fn draw(
                 "Driving"
             }
         );
-        h.0 += &format!("\nNext   {}    ", car.track.segment(car.s + 60.));
+        h.0 += &format!("\nNext   {}    ", car.track.next_segment(car.s));
         if let Some(delta) = instruments.delta(car) {
             h.0 += &format!("Delta {delta:+.2} s    ");
         }
@@ -798,6 +830,27 @@ fn draw(
                 instruments.limited,
                 instruments.caption()
             )
+        }
+    }
+}
+
+#[cfg(test)]
+mod driving_view_tests {
+    use super::*;
+    #[test]
+    fn positive_lateral_offset_is_on_the_drivers_right() {
+        for track in [
+            Track::Circuit,
+            Track::Proving,
+            Track::Classic,
+            Track::Handling,
+        ] {
+            for s in [0., 52., 164., 280.] {
+                let centre = pos(track, s, 0., 0.);
+                let forward = (pos(track, s + 0.01, 0., 0.) - centre).normalize();
+                let right = forward.cross(Vec3::Y);
+                assert!((pos(track, s, 1., 0.) - centre).dot(right) > 0.99);
+            }
         }
     }
 }

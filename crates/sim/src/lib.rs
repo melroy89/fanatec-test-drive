@@ -48,7 +48,7 @@ fn handling_point(s: f64) -> [f64; 2] {
         (34., 0.),
         (32. * TAU / 4., 1. / 32.),
         (66., 0.),
-        (22. * TAU / 2., 1. / 22.),
+        (22. * TAU / 2., -1. / 22.),
     ] {
         let run = remaining.min(length);
         let end = heading + curvature * run;
@@ -71,26 +71,40 @@ impl Track {
     pub fn open_lane(self) -> bool {
         matches!(self, Self::Proving | Self::Handling)
     }
-    pub fn segment(self, s: f64) -> &'static str {
-        if self != Self::Handling {
-            return label(s);
-        }
+    fn handling_segments() -> [(f64, &'static str); 7] {
         let turn = 32. * TAU / 4.;
-        if s < 42. {
-            "Approach"
-        } else if s < 42. + turn {
-            "Left arc / 32 m"
-        } else if s < 76. + turn {
-            "Crossover"
-        } else if s < 76. + 2. * turn {
-            "Right arc / 32 m"
-        } else if s < 142. + 2. * turn {
-            "Hairpin approach"
-        } else if s < 142. + 2. * turn + 22. * TAU / 2. {
-            "Hairpin / 22 m"
+        [
+            (0., "Approach"),
+            (42., "Left arc / 32 m"),
+            (42. + turn, "Crossover"),
+            (76. + turn, "Right arc / 32 m"),
+            (76. + 2. * turn, "Hairpin approach"),
+            (142. + 2. * turn, "Hairpin / 22 m"),
+            (142. + 2. * turn + 22. * TAU / 2., "Return straight"),
+        ]
+    }
+    pub fn segment(self, s: f64) -> &'static str {
+        if self == Track::Handling {
+            Self::handling_segments()
+                .into_iter()
+                .rev()
+                .find(|(start, _)| s >= *start)
+                .map_or("Approach", |(_, name)| name)
         } else {
-            "Return straight"
+            label(s)
         }
+    }
+    pub fn next_segment(self, s: f64) -> &'static str {
+        if self == Track::Handling {
+            return Self::handling_segments()
+                .into_iter()
+                .find(|(start, _)| *start > s)
+                .map_or("Finish", |(_, name)| name);
+        }
+        if self.open_lane() && s >= LENGTH - 60. {
+            return "Finish";
+        }
+        label(s + 60.)
     }
 }
 // A closed Catmull–Rom centreline. The metric converts world travel to track parameter.
@@ -383,6 +397,35 @@ pub fn bench(tick: u64) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn handling_lane_has_clear_runoff_between_separate_sections() {
+        for a in 0..=LENGTH as usize {
+            let [x, z] = handling_point(a as f64);
+            for b in a + 25..=LENGTH as usize {
+                let [bx, bz] = handling_point(b as f64);
+                assert!((x - bx).hypot(z - bz) > 16., "stations {a} and {b} overlap");
+            }
+        }
+    }
+
+    #[test]
+    fn handling_lane_integrates_two_quarter_turns_and_a_hairpin() {
+        let turn = 32. * TAU / 4.;
+        let hairpin = 22. * TAU / 2.;
+        for (s, expected) in [
+            (42., [0., 42.]),
+            (42. + turn, [-32., 74.]),
+            (76. + turn, [-66., 74.]),
+            (76. + 2. * turn, [-98., 106.]),
+            (142. + 2. * turn, [-98., 172.]),
+            (142. + 2. * turn + hairpin, [-142., 172.]),
+            (152. + 2. * turn + hairpin, [-142., 162.]),
+        ] {
+            let [x, z] = point(Track::Handling, s);
+            assert!((x - expected[0]).hypot(z - expected[1]) < 1e-8);
+        }
+    }
+
     #[test]
     fn alpine_ice_has_dry_approaches_and_recovery() {
         for offset in [0., LENGTH] {

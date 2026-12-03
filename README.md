@@ -14,7 +14,7 @@ From the extracted Linux package, run:
 
 Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. The default `trace` backend lets you drive without a wheel. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
 
-The 458 m alpine circuit links sweeping bends, a slalom, cobblestones and kerbs. A short full-width ice patch and a separate right-side braking strip each return to dry asphalt. The lower-left map shows the next bend. Three, two and one stripe boards mark the approach to the braking sector. For a single straight pass with longer ice sections, use `play --track proving`. Use `play --track handling` for constant-radius left and right arcs (32 m), a 180° hairpin (22 m) and an asphalt return straight. Older recordings automatically use the original layout. To drive against an original-layout ghost, add `--track classic`.
+The 458 m alpine circuit links sweeping bends, a slalom, cobblestones and kerbs. A short full-width ice patch and a separate right-side braking strip each return to dry asphalt. The lower-left map shows the next bend. Three, two and one stripe boards mark the approach to the braking sector. For a single straight pass with longer ice sections, use `play --track proving`. Use `play --track handling` for constant-radius left and right arcs (32 m), a 180° hairpin (22 m) and a separate asphalt return straight. Brake markers count down to the hairpin. At the end of either open course, press Enter or Esc on the finish screen to save and close. Older recordings automatically use the original layout. To drive against an original-layout ghost, add `--track classic`.
 
 ## Drive with a Fanatec wheel
 

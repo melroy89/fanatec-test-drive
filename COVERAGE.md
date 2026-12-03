@@ -69,7 +69,7 @@ The 4-bit USB captures produced the following coefficient sequences on each of d
 
 On the combined module (`F698FA5E513CA94BDA1FE40`), the original 395.77 m reference lap took 5,276 ticks. Graphical, headless, evdev and HID PID replay produced the same simulation and request hash. Each hardware backend accepted 3,520 effect batches. The 1080p run on the RX 7900 XTX recorded 16.66 ms median and 17.07 ms p95 frame time.
 
-The alpine reference lap covers 458.17 m in 5,673 ticks. Its rendered and headless simulation and effect hashes matched. The 1080p rendered replay on the same RX 7900 XTX measured 16.66 ms median and 17.09 ms p95. The hardware batch counts above apply to the original circuit.
+The alpine reference lap covers 458.17 m in 5,673 ticks. Its rendered and headless simulation and effect hashes matched. A 1080p scripted drive on the same RX 7900 XTX measured 16.66 ms median and 17.15 ms p95. The hardware batch counts above apply to the original circuit. The 480 m handling run finished in 6,147 ticks, stayed within 0.81 m of the centreline and matched its headless replay.
 
 Separate abrupt-exit tests captured a final USB damper stop through each backend. Offline tests also cover archived #187 sign vectors and an 8-bit scaling capture. The simulator leaves precision selection to the driver.
 

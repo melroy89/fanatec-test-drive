@@ -435,15 +435,14 @@ impl Session {
     }
     fn disarm(&mut self) -> Result<()> {
         self.armed = false;
-        let result = self.output.stop();
-        let extra = self
-            .resistance
-            .iter_mut()
-            .map(Output::stop)
-            .collect::<Result<Vec<_>>>();
-        result?;
-        extra?;
-        Ok(())
+        let mut result = self.output.stop();
+        for output in &mut self.resistance {
+            let stopped = output.stop();
+            if result.is_ok() {
+                result = stopped;
+            }
+        }
+        result
     }
     fn step(&mut self, keys: Input) -> Result<()> {
         if self.done {

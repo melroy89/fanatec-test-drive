@@ -246,7 +246,7 @@ pub(super) fn setup_map(
     let points: Vec<_> = (0..=960)
         .map(|i| {
             let [x, z] = point(track, i as f64 / 2.);
-            Vec2::new(-x as f32, -z as f32)
+            Vec2::new(x as f32, -z as f32)
         })
         .collect();
     let min = points
@@ -319,7 +319,7 @@ pub(super) fn update_map(
     mut markers: Query<(&mut Node, Option<&MapDot>), Or<(With<MapPanel>, With<MapDot>)>>,
 ) {
     let [x, z] = world(s.car.track, s.car.s, s.car.x);
-    let pixel = map.origin + Vec2::new(-x as f32, -z as f32) * map.scale;
+    let pixel = map.origin + Vec2::new(x as f32, -z as f32) * map.scale;
     for (mut node, dot) in &mut markers {
         node.display = if view.engineering || view.garage {
             Display::None
