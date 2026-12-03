@@ -2,6 +2,8 @@
 
 A native Linux time trial and force-feedback test bench. Drive a mixed-surface circuit, record your inputs and replay the same lap against another driver build. The graphical game and headless runner share a 120 Hz simulation.
 
+![Alpine circuit at the starting grid](docs/alpine-circuit.jpg)
+
 ## Start driving
 
 From the extracted Linux package, run:
@@ -12,7 +14,7 @@ From the extracted Linux package, run:
 
 Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. The default `trace` backend lets you drive without a wheel. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
 
-The circuit includes asphalt, bends, a slalom, cobblestones, kerbs, ice and split grip. Three, two and one stripe boards mark the approach to the braking sector. For a single straight pass over the test surfaces, use `play --track proving`.
+The 458 m alpine circuit links sweeping bends, a slalom, cobblestones and kerbs. A short full-width ice patch and a separate right-side braking strip each return to dry asphalt. The lower-left map shows the next bend. Three, two and one stripe boards mark the approach to the braking sector. For a single straight pass with longer ice sections, use `play --track proving`. Use `play --track handling` for constant-radius left and right arcs (32 m), a 180° hairpin (22 m) and an asphalt return straight. Older recordings automatically use the original layout. To drive against an original-layout ghost, add `--track classic`.
 
 ## Drive with a Fanatec wheel
 
@@ -54,7 +56,7 @@ Use a fresh output directory for each run. These commands drive a scripted lap w
 ./fanatec-test-drive-headless plot baseline distance.svg --distance
 ```
 
-`--record` saves inputs for replay. `--out` writes `summary.json` and, in graphical sessions, frame timings. Add `--telemetry` with `--out` to write per-tick `telemetry.jsonl`. In the garage, **T** starts, pauses or resumes logging when an output directory is selected. Omit `--distance` from `plot` for a time graph.
+`--record` saves inputs for replay. `--out` writes `summary.json` and, in graphical sessions, frame timings. Add `--telemetry` with `--out` to write per-tick `telemetry.jsonl`. In the garage, **T** starts, pauses or resumes logging when an output directory is selected. Garage keys **1–8** toggle individual log channels. **U** starts or stops a wheel-filtered USB capture when you select a wheel and an output directory. The monitor must be readable by the game. Use `--monitor-source PATH` for an existing authorized reader. Omit `--distance` from `plot` for a time graph.
 
 ## Build from source
 

@@ -84,6 +84,20 @@ fn send(f: &mut File, b: &[u8]) -> Result<()> {
     ensure!(f.write(b)? == b.len(), "short HID write");
     Ok(())
 }
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct Playback {
+    /// Positive and negative coefficients for the X and Y condition blocks.
+    pub blocks: Option<[[i16; 2]; 2]>,
+    pub repeats: u8,
+}
+impl Default for Playback {
+    fn default() -> Self {
+        Self {
+            blocks: None,
+            repeats: 1,
+        }
+    }
+}
 impl Output {
     pub fn open(mode: Backend, path: Option<&Path>, arm: bool) -> Result<Self> {
         if mode == Backend::Trace {
@@ -163,6 +177,9 @@ impl Output {
         Ok(())
     }
     pub fn apply(&mut self, e: Effect, signs: [bool; 2]) -> Result<()> {
+        self.play(e, signs, Playback::default())
+    }
+    pub fn play(&mut self, e: Effect, signs: [bool; 2], playback: Playback) -> Result<()> {
         if matches!(self,Self::Ev(_,id,k) if *id>=0 && *k!=e.kind)
             | matches!(self,Self::Pid(_,k,_) if *k!=0 && *k!=e.kind)
         {
@@ -181,18 +198,21 @@ impl Output {
                 set[..5].copy_from_slice(&[17, id, e.kind, 200, 0]);
                 set[11] = e.gain;
                 set[13] = 1;
+                let signed = [
+                    if signs[0] { -e.coeff } else { e.coeff },
+                    if signs[1] { -e.coeff } else { e.coeff },
+                ];
+                let blocks = playback.blocks.unwrap_or([signed, [0, 0]]);
                 let mut params = vec![];
+                let mut second = vec![];
                 match e.kind {
                     8..=11 => {
-                        params.extend([19, id, 0, 0, 0]);
-                        for v in [
-                            if signs[0] { -e.coeff } else { e.coeff },
-                            if signs[1] { -e.coeff } else { e.coeff },
-                            768,
-                            768,
-                            0,
-                        ] {
-                            params.extend(v.to_le_bytes())
+                        for axis in 0..if playback.blocks.is_some() { 2 } else { 1 } {
+                            let buf = if axis == 0 { &mut params } else { &mut second };
+                            buf.extend([19, id, axis as u8, 0, 0]);
+                            for value in [blocks[axis][0], blocks[axis][1], 768, 768, 0] {
+                                buf.extend(value.to_le_bytes());
+                            }
                         }
                     }
                     1 => {
@@ -209,14 +229,20 @@ impl Output {
                 if e.kind >= 8 && (e.gain == 50 || e.coeff == 1638) {
                     send(f, &set)?;
                     send(f, &params)?;
+                    if !second.is_empty() {
+                        send(f, &second)?;
+                    }
                 } else {
                     send(f, &params)?;
+                    if !second.is_empty() {
+                        send(f, &second)?;
+                    }
                     send(f, &set)?;
                 }
                 if matches!(e.kind, 1 | 4) {
                     send(f, &[18, id, 0, 0, 0, 0, 12, 0, 12, 0])?;
                 }
-                send(f, &[26, id, 1, 1])?
+                send(f, &[26, id, 1, playback.repeats])?
             }
             Self::Ev(d, id, k) => {
                 let (kind, wave) = match e.kind {
@@ -257,11 +283,26 @@ impl Output {
                         p.envelope.fade_length = 12;
                         p.level = level
                     } else {
-                        let c = &mut *u.cast::<libc::ff_condition_effect>();
-                        c.right_saturation = 768;
-                        c.left_saturation = 768;
-                        c.right_coeff = if signs[0] { -coeff } else { coeff };
-                        c.left_coeff = if signs[1] { -coeff } else { coeff }
+                        let blocks = std::slice::from_raw_parts_mut(
+                            u.cast::<libc::ff_condition_effect>(),
+                            2,
+                        );
+                        if let Some(raw) = playback.blocks {
+                            for (c, pair) in blocks.iter_mut().zip(raw) {
+                                let scale =
+                                    |v: i16| (i32::from(v) * i32::from(e.gain) / 100) as i16;
+                                c.right_coeff = scale(pair[0]);
+                                c.left_coeff = scale(pair[1]);
+                                c.right_saturation = 768;
+                                c.left_saturation = 768;
+                            }
+                        } else {
+                            let c = &mut blocks[0];
+                            c.right_coeff = if signs[0] { -coeff } else { coeff };
+                            c.left_coeff = if signs[1] { -coeff } else { coeff };
+                            c.right_saturation = 768;
+                            c.left_saturation = 768;
+                        }
                     }
                     if libc::ioctl(d.as_raw_fd(), linux_raw_sys::ioctl::EVIOCSFF as _, &mut ff) < 0
                     {
@@ -270,7 +311,11 @@ impl Output {
                 }
                 *id = ff.id;
                 *k = e.kind;
-                d.send_events(&[InputEvent::new(EventType::FORCEFEEDBACK.0, *id as u16, 1)])?;
+                d.send_events(&[InputEvent::new(
+                    EventType::FORCEFEEDBACK.0,
+                    *id as u16,
+                    i32::from(playback.repeats),
+                )])?;
             }
         }
         Ok(())

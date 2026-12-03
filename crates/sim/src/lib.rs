@@ -7,8 +7,13 @@ pub const LENGTH: f64 = 480.;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize, clap::ValueEnum)]
 pub enum Track {
     #[default]
+    #[serde(rename = "AlpineCircuit")]
     Circuit,
+    // Preserve the serialized track and state hashes used by first-generation recordings.
+    #[serde(rename = "Circuit")]
+    Classic,
     Proving,
+    Handling,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Surface {
@@ -33,23 +38,97 @@ pub fn label(s: f64) -> &'static str {
         "Braking zone",
     ][section(s)]
 }
+/// Open handling lane in metres. Integrate constant signed curvature on each arc.
+fn handling_point(s: f64) -> [f64; 2] {
+    let (mut x, mut z, mut heading) = (0., 0., 0_f64);
+    let mut remaining = s;
+    for (length, curvature) in [
+        (42., 0.),
+        (32. * TAU / 4., -1. / 32.),
+        (34., 0.),
+        (32. * TAU / 4., 1. / 32.),
+        (66., 0.),
+        (22. * TAU / 2., 1. / 22.),
+    ] {
+        let run = remaining.min(length);
+        let end = heading + curvature * run;
+        if curvature == 0. {
+            x += run * heading.sin();
+            z += run * heading.cos();
+        } else {
+            x += (heading.cos() - end.cos()) / curvature;
+            z += (end.sin() - heading.sin()) / curvature;
+        }
+        if remaining <= length {
+            return [x, z];
+        }
+        remaining -= length;
+        heading = end;
+    }
+    [x + remaining * heading.sin(), z + remaining * heading.cos()]
+}
+impl Track {
+    pub fn open_lane(self) -> bool {
+        matches!(self, Self::Proving | Self::Handling)
+    }
+    pub fn segment(self, s: f64) -> &'static str {
+        if self != Self::Handling {
+            return label(s);
+        }
+        let turn = 32. * TAU / 4.;
+        if s < 42. {
+            "Approach"
+        } else if s < 42. + turn {
+            "Left arc / 32 m"
+        } else if s < 76. + turn {
+            "Crossover"
+        } else if s < 76. + 2. * turn {
+            "Right arc / 32 m"
+        } else if s < 142. + 2. * turn {
+            "Hairpin approach"
+        } else if s < 142. + 2. * turn + 22. * TAU / 2. {
+            "Hairpin / 22 m"
+        } else {
+            "Return straight"
+        }
+    }
+}
 // A closed Catmull–Rom centreline. The metric converts world travel to track parameter.
 pub fn point(t: Track, s: f64) -> [f64; 2] {
+    if t == Track::Handling {
+        return handling_point(s);
+    }
     if t == Track::Proving {
         return [0., s];
     }
-    let knots = [
-        [0., 0.],
-        [0., 60.],
-        [25., 90.],
-        [55., 82.],
-        [64., 50.],
-        [86., 30.],
-        [70., -24.],
-        [29., -48.],
-        [0., -60.],
-        [0., -28.],
-    ];
+    let knots: &[[f64; 2]] = if t == Track::Circuit {
+        &[
+            [0., 0.],
+            [2., 46.],
+            [26., 88.],
+            [69., 97.],
+            [105., 73.],
+            [111., 40.],
+            [103., 7.],
+            [102., -27.],
+            [81., -61.],
+            [43., -70.],
+            [12., -52.],
+        ]
+    } else {
+        &[
+            [0., 0.],
+            [0., 60.],
+            [25., 90.],
+            [55., 82.],
+            [64., 50.],
+            [86., 30.],
+            [70., -24.],
+            [29., -48.],
+            [0., -60.],
+            [0., -28.],
+        ]
+    };
     let f = s.rem_euclid(LENGTH) * knots.len() as f64 / LENGTH;
     let i = f.floor() as usize;
     let u = f.fract();
@@ -79,15 +158,24 @@ pub fn world(t: Track, s: f64, x: f64) -> [f64; 2] {
 fn wrap(a: f64) -> f64 {
     (a + std::f64::consts::PI).rem_euclid(TAU) - std::f64::consts::PI
 }
-pub fn surface(s: f64, x: f64) -> Surface {
+pub fn surface(track: Track, s: f64, x: f64) -> Surface {
     if x.abs() > 5.5 {
         return Surface::Grass;
+    }
+    if track == Track::Handling {
+        return Surface::Asphalt;
     }
     match section(s) {
         2 => Surface::Cobbles,
         4 if x.abs() > 2.7 => Surface::Kerb,
-        5 => Surface::Ice,
-        6 if x > 0. => Surface::Ice,
+        5 if track != Track::Circuit || (319.0..333.).contains(&s.rem_euclid(LENGTH)) => {
+            Surface::Ice
+        }
+        6 if x > 0.
+            && (track != Track::Circuit || (381.0..399.).contains(&s.rem_euclid(LENGTH))) =>
+        {
+            Surface::Ice
+        }
         _ => Surface::Asphalt,
     }
 }
@@ -164,15 +252,20 @@ impl Car {
     }
     pub fn pilot(&self) -> Input {
         let target = match section(self.s) {
+            _ if self.track == Track::Handling => 0.,
             4 => 3.1,
             3 => 1.3 * (self.s * 0.12).sin(),
             _ => 0.,
         };
-        let v = if matches!(section(self.s), 5 | 6) {
-            7.
+        let slow = if self.track == Track::Handling {
+            (234.0..314.).contains(&self.s)
+        } else if self.track == Track::Circuit {
+            let at = self.s.rem_euclid(LENGTH);
+            (312.0..334.).contains(&at) || (374.0..400.).contains(&at)
         } else {
-            11.
+            matches!(section(self.s), 5 | 6)
         };
+        let v = if slow { 7. } else { 11. };
         Input {
             steer: ((self.curve() * 2.6).atan() / 0.48 + (target - self.x) * 0.13
                 - self.yaw * 1.7
@@ -194,6 +287,7 @@ impl Car {
             .enumerate()
         {
             let mat = surface(
+                self.track,
                 self.s + (z * self.yaw.cos() - x * self.yaw.sin()) / self.metric(),
                 self.x + x * self.yaw.cos() + z * self.yaw.sin(),
             );
@@ -289,6 +383,33 @@ pub fn bench(tick: u64) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn alpine_ice_has_dry_approaches_and_recovery() {
+        for offset in [0., LENGTH] {
+            for at in [318., 334., 380., 400.] {
+                assert_eq!(surface(Track::Circuit, offset + at, 1.), Surface::Asphalt);
+            }
+            assert_eq!(surface(Track::Circuit, offset + 325., -1.), Surface::Ice);
+            assert_eq!(surface(Track::Circuit, offset + 390., 1.), Surface::Ice);
+            assert_eq!(
+                surface(Track::Circuit, offset + 390., -1.),
+                Surface::Asphalt
+            );
+        }
+    }
+    #[test]
+    fn alpine_corners_have_room_for_both_road_edges() {
+        for n in 0..4800 {
+            let at = n as f64 / 10.;
+            let a = point(Track::Circuit, at - 0.1);
+            let b = point(Track::Circuit, at + 0.1);
+            let distance = (b[0] - a[0]).hypot(b[1] - a[1]);
+            let angle =
+                wrap(direction(Track::Circuit, at + 0.1) - direction(Track::Circuit, at - 0.1))
+                    .abs();
+            assert!(angle < distance / 25., "tight bend at {at}");
+        }
+    }
     #[test]
     fn lap_exercises_all_surfaces_and_stays_on_course() {
         let mut car = Car::new(Track::Circuit);

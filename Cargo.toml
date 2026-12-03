@@ -25,3 +25,7 @@ debug=0
 [workspace]
 members=["crates/sim","crates/wheel"]
 resolver="3"
+
+[dev-dependencies]
+libc = "0.2"
+linux-raw-sys = { version = "0.12", features = ["ioctl"] }

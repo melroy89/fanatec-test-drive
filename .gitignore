@@ -12,5 +12,5 @@ telemetry.jsonl
 /time.svg
 /distance.svg
 
-# Both GLBs already embed the source colour map
+# The Kenney cone embeds its colour map
 /assets/Textures/colormap.png

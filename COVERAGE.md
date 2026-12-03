@@ -14,6 +14,9 @@ Run `./fanatec-test-drive-headless run --headless --scenario regression-suite --
 | `mix` | Two concurrent damper effects |
 | `condition-gain` | Fixed coefficient, changing per-effect gain on damper, inertia and friction. Use HID PID to exercise driver PR #196 |
 | `coefficient-scaling` | Coefficients 0, 1638, 3277 and 8192 on the three resistance effects for PR #197 |
+| `lifecycle` | Start with two repeats, update while active, stop and reuse the effect slot with three repeats |
+| `spring-gain` | Both condition blocks, asymmetric coefficients and gains of 0, 50, 50, 100, 50 and 0 percent |
+| `signed-boundaries` | Independent signed X/Y pairs around quantisation transitions and at both signed endpoints for damper, inertia and friction. Real output requires `--signed-hardware` |
 | `signs` | Independent coefficient signs on spring, damper, inertia and friction. Physical playback also requires `--signed-hardware` |
 
 For `--solo`, use 1 for constant, 3–7 for square, sine, triangle, saw up and saw down, or 8–11 for spring, damper, inertia and friction.
@@ -64,8 +67,22 @@ The 4-bit USB captures produced the following coefficient sequences on each of d
 | #197 only | 2 | 0, 1, 2, 4 |
 | Both fixes | 0, 1, 2, 1, 0 | 0, 1, 2, 4 |
 
-On the combined module (`F698FA5E513CA94BDA1FE40`), the 395.77 m reference lap took 5,276 ticks. Graphical, headless, evdev and HID PID replay produced the same simulation and request hash. Each hardware backend accepted 3,520 effect batches. The 1080p run on the RX 7900 XTX recorded 16.66 ms median and 17.07 ms p95 frame time.
+On the combined module (`F698FA5E513CA94BDA1FE40`), the original 395.77 m reference lap took 5,276 ticks. Graphical, headless, evdev and HID PID replay produced the same simulation and request hash. Each hardware backend accepted 3,520 effect batches. The 1080p run on the RX 7900 XTX recorded 16.66 ms median and 17.07 ms p95 frame time.
+
+The alpine reference lap covers 458.17 m in 5,673 ticks. Its rendered and headless simulation and effect hashes matched. The 1080p rendered replay on the same RX 7900 XTX measured 16.66 ms median and 17.09 ms p95. The hardware batch counts above apply to the original circuit.
 
 Separate abrupt-exit tests captured a final USB damper stop through each backend. Offline tests also cover archived #187 sign vectors and an 8-bit scaling capture. The simulator leaves precision selection to the driver.
 
-**Still open:** physical torque direction and stock-versus-patched feel, mid-lap unplug/replug, accessory output on each device, #188 non-USB probe rejection and #189 hardware IDs on other models. The Windows comparison also leaves automatic precision selection and some zero-limit behaviour unresolved.
+## Automated qualification
+
+The workflow records and replays every effect scenario. The Linux uinput test runs the real evdev backend with one effect slot, captures both condition blocks, disconnects the virtual wheel during playback, opens a new session on its replacement and pauses the client to exercise the watchdog. Run it locally with a writable `/dev/uinput` and access to newly created event nodes:
+
+```sh
+cargo test --locked --no-default-features --test virtual_wheel -- --ignored --nocapture
+```
+
+`qualification/kernel/run.sh KERNEL_VERSION KERNEL_IMAGE` builds the pinned PR decision code against the matching installed headers and boots a disposable x86-64 QEMU guest. It checks #188’s non-USB guard and virtual-client ordering, #189’s 13 USB IDs and driver families, #196’s condition gain on both blocks and #197’s full signed input range at both precisions. It tests the transport decision in isolation. No wheel is passed to the guest. The fixture uses Kbuild, a static BusyBox, cpio, curl, gzip, modprobe, zstd and QEMU.
+
+The garage can record raw USB segments while driving. These files are listed in `capture_files`; coefficient qualification still uses the dedicated CLI scenarios. Select a subset of logged signals with `--telemetry --channels steering,speed,gain`, or toggle them live. The plotter supports both partial and complete frames.
+
+Physical torque direction, comparative driving feel and accessories on other models need operator observations. The Windows comparison leaves automatic precision selection and some zero-limit behaviour unresolved.

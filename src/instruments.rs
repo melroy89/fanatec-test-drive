@@ -224,3 +224,111 @@ mod tests {
         assert!((c.delta(481.5, 484).unwrap() - 2.5 * DT).abs() < 1e-10);
     }
 }
+
+/// Project the same centreline used by the tyres, including straight and legacy layouts.
+#[derive(Resource)]
+pub(super) struct CourseMap {
+    origin: Vec2,
+    scale: f32,
+}
+#[derive(Component)]
+pub(super) struct MapPanel;
+#[derive(Component)]
+pub(super) struct MapDot;
+
+pub(super) fn setup_map(
+    mut c: Commands,
+    session: NonSend<Session>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    const SIZE: u32 = 156;
+    let track = session.car.track;
+    let points: Vec<_> = (0..=960)
+        .map(|i| {
+            let [x, z] = point(track, i as f64 / 2.);
+            Vec2::new(-x as f32, -z as f32)
+        })
+        .collect();
+    let min = points
+        .iter()
+        .copied()
+        .fold(Vec2::splat(f32::INFINITY), Vec2::min);
+    let max = points
+        .iter()
+        .copied()
+        .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
+    let scale = (SIZE - 16) as f32 / (max - min).max_element();
+    let origin = Vec2::splat(SIZE as f32 / 2.) - (min + max) * 0.5 * scale;
+    let mut image = Image::new_fill(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        &[0, 0, 0, 0],
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    let data = image.data.as_mut().unwrap();
+    // Dark outline keeps the route visible over snow, grass and bodywork.
+    for (radius, color) in [(3, [19, 28, 30, 225]), (1, [232, 235, 222, 255])] {
+        for p in &points {
+            let centre = (origin + *p * scale).round().as_ivec2();
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx * dx + dy * dy <= radius * radius {
+                        let i =
+                            4 * ((centre.y + dy) as u32 * SIZE + (centre.x + dx) as u32) as usize;
+                        data[i..i + 4].copy_from_slice(&color);
+                    }
+                }
+            }
+        }
+    }
+    c.spawn((
+        MapPanel,
+        ImageNode::new(images.add(image)),
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(24),
+            bottom: px(22),
+            width: px(SIZE),
+            height: px(SIZE),
+            ..default()
+        },
+    ));
+    c.spawn((
+        MapDot,
+        Node {
+            position_type: PositionType::Absolute,
+            width: px(10),
+            height: px(10),
+            border: UiRect::all(px(2)),
+            ..default()
+        },
+        BorderColor::all(Color::srgb(0.10, 0.12, 0.13)),
+        BackgroundColor(Color::srgb(1., 0.74, 0.12)),
+    ));
+    c.insert_resource(CourseMap { origin, scale });
+}
+pub(super) fn update_map(
+    map: Res<CourseMap>,
+    s: NonSend<Session>,
+    view: Res<super::visual::View>,
+    mut markers: Query<(&mut Node, Option<&MapDot>), Or<(With<MapPanel>, With<MapDot>)>>,
+) {
+    let [x, z] = world(s.car.track, s.car.s, s.car.x);
+    let pixel = map.origin + Vec2::new(-x as f32, -z as f32) * map.scale;
+    for (mut node, dot) in &mut markers {
+        node.display = if view.engineering || view.garage {
+            Display::None
+        } else {
+            Display::Flex
+        };
+        if dot.is_some() {
+            node.left = px(24. + pixel.x - 5.);
+            node.bottom = px(22. + 156. - pixel.y - 5.);
+        }
+    }
+}

@@ -2,6 +2,8 @@ mod report;
 use drive_sim as sim;
 use drive_wheel::{calibrate, device, garage, usb};
 #[cfg(feature = "visual")]
+mod circuit_art;
+#[cfg(feature = "visual")]
 mod instruments;
 #[cfg(feature = "visual")]
 mod visual;
@@ -76,6 +78,9 @@ enum Scenario {
     Signs,
     Stationary,
     Mix,
+    Lifecycle,
+    SpringGain,
+    SignedBoundaries,
 }
 #[derive(Args, Clone)]
 struct Options {
@@ -123,6 +128,12 @@ struct Options {
     ghost: Option<PathBuf>,
     #[arg(long)]
     telemetry: bool,
+    /// Select individual signals for the JSONL log (default: complete frames).
+    #[arg(long, value_enum, value_delimiter = ',')]
+    channels: Option<Vec<report::Channel>>,
+    /// Optional pre-authorized monitor path for garage capture.
+    #[arg(long)]
+    monitor_source: Option<PathBuf>,
     #[arg(long,requires_all=["out","arm_hardware","device"])]
     usbmon: Option<PathBuf>,
     #[arg(long, value_delimiter = ',', requires = "usbmon")]
@@ -139,6 +150,63 @@ struct Tape {
     track: Track,
     scenario: Scenario,
     inputs: Vec<Input>,
+}
+// Samples on either side of the first and central rounding transitions in 4- and 8-bit mode.
+const BOUNDARIES: [i16; 12] = [
+    0, 64, 65, 1092, 1093, 16383, 16384, -64, -1093, -16384, 32767, -32768,
+];
+#[derive(Serialize)]
+struct BenchPhase {
+    index: u64,
+    effect: Effect,
+    playback: Playback,
+    stop: bool,
+}
+fn bench_phase(scenario: Scenario, tick: u64) -> BenchPhase {
+    let mut effect = Effect {
+        kind: 9,
+        coeff: 3277,
+        level: 0,
+        period: 0,
+        gain: 100,
+    };
+    let (index, blocks, repeats, stop) = match scenario {
+        Scenario::Lifecycle => {
+            // 200 ms each: issue two iterations, update, erase, then reuse the same slot for three.
+            let i = tick / 30;
+            let phase = i % 8;
+            (
+                i,
+                [[1638 + 200 * phase as i16, 3100], [500, 900]],
+                if phase < 4 { 2 } else { 3 },
+                matches!(phase, 2 | 3 | 6 | 7),
+            )
+        }
+        Scenario::SpringGain => {
+            let i = tick / 90;
+            effect.kind = 8;
+            effect.gain = [0, 50, 50, 100, 50, 0][(i % 6) as usize];
+            (i, [[3277, 1638], [8192, 4096]], 1, false)
+        }
+        Scenario::SignedBoundaries => {
+            let i = tick / 90;
+            let n = i as usize % BOUNDARIES.len();
+            effect.kind = 9 + ((i as usize / BOUNDARIES.len()) % 3) as u8;
+            let v = BOUNDARIES[n];
+            let w = BOUNDARIES[BOUNDARIES.len() - 1 - n];
+            (i, [[v, w], [w, v]], 1, false)
+        }
+        _ => unreachable!(),
+    };
+    BenchPhase {
+        index,
+        effect,
+        playback: Playback {
+            blocks: Some(blocks),
+            repeats,
+        },
+        stop,
+    }
 }
 struct Session {
     car: Car,
@@ -160,6 +228,7 @@ struct Session {
     done: bool,
     pilot: bool,
     last_send: Option<Instant>,
+    last_phase: Option<u64>,
     cancel: Arc<AtomicBool>,
     limit: u64,
     input: Input,
@@ -168,6 +237,7 @@ struct Session {
     sectors: Vec<u64>,
     detail: String,
     capture: Option<usb::Capture>,
+    captured_files: Vec<PathBuf>,
     skipped: std::collections::BTreeSet<u8>,
 }
 fn load(p: &Path) -> Result<Tape> {
@@ -228,7 +298,7 @@ impl Session {
             None
         };
         ensure!(
-            opts.scenario != Scenario::Signs
+            !matches!(opts.scenario, Scenario::Signs | Scenario::SignedBoundaries)
                 || opts.backend == Backend::Trace
                 || opts.signed_hardware,
             "signed hardware scenario requires --signed-hardware"
@@ -259,6 +329,9 @@ impl Session {
                     }
                 }
                 Scenario::RegressionSuite => 3600,
+                Scenario::Lifecycle => 480,
+                Scenario::SpringGain => 540,
+                Scenario::SignedBoundaries => 90 * BOUNDARIES.len() as u64 * 3,
                 Scenario::ConditionGain
                 | Scenario::CoefficientScaling
                 | Scenario::Signs
@@ -347,6 +420,7 @@ impl Session {
             done: false,
             pilot,
             last_send: None,
+            last_phase: None,
             cancel,
             limit,
             input: Input::default(),
@@ -355,6 +429,7 @@ impl Session {
             sectors: vec![],
             detail: String::new(),
             capture,
+            captured_files: vec![],
             skipped: Default::default(),
         })
     }
@@ -424,6 +499,9 @@ impl Session {
         let road = self.car.step(self.input);
         let mut e = match self.opts.scenario {
             Scenario::Lap => road,
+            Scenario::Lifecycle | Scenario::SpringGain | Scenario::SignedBoundaries => {
+                bench_phase(self.opts.scenario, tick).effect
+            }
             Scenario::Signs => Effect {
                 kind: 8 + (tick / 240 % 4) as u8,
                 coeff: 3277,
@@ -458,7 +536,9 @@ impl Session {
         if self.opts.solo.is_some_and(|k| k != e.kind) {
             e.gain = 0;
         }
-        if section(last) != section(self.car.s) {
+        if self.car.track.segment(last) != self.car.track.segment(self.car.s)
+            || (self.car.track.open_lane() && last < LENGTH && self.car.s >= LENGTH)
+        {
             self.sectors.push(self.car.tick)
         }
         if (last / LENGTH).floor() != (self.car.s / LENGTH).floor() {
@@ -520,6 +600,14 @@ impl Session {
             &conditions,
             &sign_pair,
         ))?);
+        let phase = matches!(
+            self.opts.scenario,
+            Scenario::Lifecycle | Scenario::SpringGain | Scenario::SignedBoundaries
+        )
+        .then(|| bench_phase(self.opts.scenario, tick));
+        if let Some(cmd) = &phase {
+            self.hash.update(&serde_json::to_vec(cmd)?);
+        }
         self.prev = e;
         if self.armed && tick % 6 == 0 {
             let now = Instant::now();
@@ -539,6 +627,18 @@ impl Session {
                 if unsupported && self.opts.scenario == Scenario::RegressionSuite {
                     self.output.stop()?;
                     self.skipped.insert(e.kind);
+                } else if let Some(cmd) = &phase {
+                    if self.opts.scenario != Scenario::Lifecycle
+                        || self.last_phase != Some(cmd.index)
+                    {
+                        if cmd.stop {
+                            self.output.stop()?
+                        } else {
+                            self.output.play(e, sign_pair, cmd.playback)?;
+                        }
+                        self.calls += 1;
+                        self.last_phase = Some(cmd.index);
+                    }
                 } else {
                     self.output.apply(e, sign_pair)?;
                     self.calls += 1;
@@ -556,13 +656,19 @@ impl Session {
             }
         }
         if let Some(f) = self.stream.as_mut().filter(|_| self.opts.telemetry) {
-            serde_json::to_writer(
-                &mut *f,
-                &serde_json::json!({"state":self.car,"input":self.input,"request":e,"conditions":conditions,"coefficient_signs":sign_pair,"accepted_batches":self.calls,"alignment_clipped":self.car.alignment_clipped}),
-            )?;
+            let frame = if let Some(channels) = &self.opts.channels {
+                let values: std::collections::BTreeMap<_, _> = channels
+                    .iter()
+                    .map(|c| (c.key(), c.value(&self.car, self.input, e)))
+                    .collect();
+                serde_json::json!({"tick":self.car.tick,"distance_m":self.car.metres,"channels":values})
+            } else {
+                serde_json::json!({"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"accepted_batches":self.calls,"alignment_clipped":self.car.alignment_clipped})
+            };
+            serde_json::to_writer(&mut *f, &frame)?;
             writeln!(f)?
         }
-        self.done = (self.opts.track == Track::Proving
+        self.done = (self.opts.track.open_lane()
             && self.opts.scenario == Scenario::Lap
             && self.replay.is_none()
             && !self.laps.is_empty())
@@ -584,10 +690,53 @@ impl Session {
         }
         Ok(())
     }
+    #[cfg(feature = "visual")]
+    fn toggle_capture(&mut self) -> Result<String> {
+        ensure!(
+            self.opts.usbmon.is_none(),
+            "CLI qualification capture runs until session end"
+        );
+        if let Some(mut cap) = self.capture.take() {
+            cap.finish()?;
+            return Ok(format!("Saved {}", cap.path.display()));
+        }
+        let dir = self
+            .opts
+            .out
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Start with --out to save USB captures"))?;
+        let device = self
+            .opts
+            .device
+            .as_deref()
+            .or(self.opts.wheel.as_deref())
+            .ok_or_else(|| anyhow::anyhow!("Select --wheel or --device"))?;
+        let (bus, _) = usb::address(device)?;
+        let source = self
+            .opts
+            .monitor_source
+            .clone()
+            .unwrap_or_else(|| format!("/sys/kernel/debug/usb/usbmon/{bus}u").into());
+        let path = dir.join(format!(
+            "wheel-{}-{}.usbmon",
+            self.car.tick,
+            self.captured_files.len()
+        ));
+        let cap = usb::Capture::record(&source, &path, device)?;
+        self.capture = Some(cap);
+        self.captured_files.push(path);
+        Ok(format!("Recording wheel traffic on USB bus {bus}"))
+    }
     fn finish(&mut self) -> Result<()> {
-        self.disarm()?;
+        if let Err(e) = self.disarm() {
+            if self.detail.is_empty() {
+                self.detail = format!("stop failed: {e}");
+            }
+        }
         if let Some(mut a) = self.aux.take() {
-            a.restore()?
+            if let Err(e) = a.restore() {
+                self.detail += &format!("; accessory restoration failed: {e}");
+            }
         }
         if let Some(p) = &self.opts.record {
             fs::write(p, serde_json::to_vec(&self.tape)?)?
@@ -595,18 +744,27 @@ impl Session {
         let mut usb_evidence = serde_json::json!("unmeasured");
         if let Some(mut cap) = self.capture.take() {
             std::thread::sleep(Duration::from_millis(80));
-            let result = cap
-                .finish()
-                .and_then(|_| usb::verify(&cap.path, cap.bus, cap.device, &self.opts.expected_usb));
+            let result = cap.finish().and_then(|_| {
+                if self.opts.usbmon.is_some() {
+                    Ok(serde_json::to_value(usb::verify(
+                        &cap.path,
+                        cap.bus,
+                        cap.device,
+                        &self.opts.expected_usb,
+                    )?)?)
+                } else {
+                    Ok(serde_json::json!({"capture":cap.path}))
+                }
+            });
             match result {
-                Ok(data) => usb_evidence = serde_json::to_value(data)?,
+                Ok(data) => usb_evidence = data,
                 Err(e) => {
                     usb_evidence = serde_json::json!({"error":e.to_string()});
                     self.detail = format!("USB verification failed: {e}");
                 }
             }
         }
-        let summary = serde_json::json!({"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"usb":usb_evidence,"torque":"unmeasured"});
+        let summary = serde_json::json!({"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
         let json = serde_json::to_string_pretty(&summary)?;
         if let Some(p) = &self.opts.out {
             fs::write(p.join("summary.json"), &json)?
@@ -750,5 +908,81 @@ fn execute() -> Result<()> {
         {
             anyhow::bail!("use --headless or build with visual support")
         }
+    }
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+    use std::{os::fd::OwnedFd, os::unix::net::UnixDatagram};
+    #[test]
+    fn pid_reports_cover_order_gain_two_axes_repeats_and_reuse() -> Result<()> {
+        let (sender, peer) = UnixDatagram::pair()?;
+        let fd: OwnedFd = sender.into();
+        let mut output = Output::Pid(fd.into(), 0, 0);
+        let read = || -> Result<Vec<u8>> {
+            let mut b = [0u8; 32];
+            let n = peer.recv(&mut b)?;
+            Ok(b[..n].to_vec())
+        };
+        peer.set_read_timeout(Some(Duration::from_secs(1)))?;
+        for scenario in [
+            Scenario::Lifecycle,
+            Scenario::SpringGain,
+            Scenario::SignedBoundaries,
+        ] {
+            let (step, count) = match scenario {
+                Scenario::Lifecycle => (30, 16),
+                Scenario::SpringGain => (90, 6),
+                _ => (90, 36),
+            };
+            let mut active = None;
+            for i in 0..count {
+                let cmd = bench_phase(scenario, i * step);
+                if cmd.stop {
+                    output.stop()?;
+                    if let Some(id) = active.take() {
+                        assert_eq!(read()?, [26, id, 3, 0]);
+                    }
+                    continue;
+                }
+                let id = cmd.effect.kind;
+                output.play(cmd.effect, [false; 2], cmd.playback)?;
+                if active.is_some_and(|k| k != id) {
+                    assert_eq!(read()?, [26, active.unwrap(), 3, 0]);
+                }
+                active = Some(id);
+                let mut reports = vec![read()?, read()?, read()?];
+                let idx = if cmd.effect.gain == 50 { 0 } else { 2 };
+                let set = reports.remove(idx);
+                assert_eq!(&set[..5], &[17, id, id, 200, 0]);
+                assert_eq!(set[11], cmd.effect.gain);
+                for (axis, report) in reports.iter().enumerate() {
+                    assert_eq!(&report[..5], &[19, id, axis as u8, 0, 0]);
+                    let decode = |i: usize| i16::from_le_bytes([report[i], report[i + 1]]);
+                    let expected = match scenario {
+                        Scenario::Lifecycle => [[1638 + 200 * (i % 8) as i16, 3100], [500, 900]],
+                        Scenario::SpringGain => [[3277, 1638], [8192, 4096]],
+                        _ => {
+                            let samples = [
+                                0, 64, 65, 1092, 1093, 16383, 16384, -64, -1093, -16384, 32767,
+                                -32768,
+                            ];
+                            let a = samples[i as usize % 12];
+                            let b = samples[11 - i as usize % 12];
+                            [[a, b], [b, a]]
+                        }
+                    };
+                    assert_eq!([decode(5), decode(7)], expected[axis]);
+                    assert_eq!([decode(9), decode(11), decode(13)], [768, 768, 0]);
+                }
+                assert_eq!(read()?, [26, id, 1, cmd.playback.repeats]);
+            }
+            output.stop()?;
+            if let Some(id) = active {
+                assert_eq!(read()?, [26, id, 3, 0]);
+            }
+        }
+        Ok(())
     }
 }

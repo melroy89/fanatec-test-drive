@@ -9,6 +9,10 @@ struct Ghost;
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
+struct Speed;
+#[derive(Resource)]
+struct Panorama(Handle<Image>);
+#[derive(Component)]
 struct Bar(usize);
 #[derive(Resource, Default)]
 struct FrameStats(Vec<f32>);
@@ -21,6 +25,7 @@ pub(super) struct View {
     wizard: Option<calibrate::Wizard>,
     binding: Option<Vec<u16>>,
     setup_message: String,
+    logging_message: String,
 }
 pub fn run(s: Session) -> anyhow::Result<()> {
     let root = std::env::current_exe()?.parent().unwrap().join("assets");
@@ -53,9 +58,21 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                     ..default()
                 }),
         )
-        .add_systems(Startup, (setup, instruments::setup))
+        .add_systems(Startup, (setup, instruments::setup, instruments::setup_map))
         .add_systems(FixedUpdate, drive)
-        .add_systems(Update, (controls, draw, instruments::graph).chain())
+        .add_systems(
+            Update,
+            (controls, draw, circuit_art::face_trees, instruments::graph).chain(),
+        )
+        .add_systems(
+            Update,
+            (
+                light_sky,
+                tag_wheels,
+                animate_wheels,
+                instruments::update_map,
+            ),
+        )
         .add_systems(Last, close);
     let status = app.run();
     if let Some(e) = outcome.borrow_mut().take() {
@@ -64,7 +81,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     ensure!(status.is_success(), "game session failed");
     Ok(())
 }
-fn pos(t: Track, s: f64, x: f64, y: f32) -> Vec3 {
+pub(super) fn pos(t: Track, s: f64, x: f64, y: f32) -> Vec3 {
     let [a, b] = world(t, s, x);
     Vec3::new(a as f32, y, b as f32)
 }
@@ -79,44 +96,17 @@ fn setup(
     cube.generate_tangents()
         .expect("cuboid has UVs and normals");
     let cube = meshes.add(cube);
-    let linear = |name| {
-        assets
-            .load_builder()
-            .with_settings(|settings: &mut bevy::image::ImageLoaderSettings| {
-                settings.is_srgb = false
-            })
-            .load(name)
-    };
-    let asphalt = mats.add(StandardMaterial {
-        base_color_texture: Some(assets.load("asphalt_04.png")),
-        normal_map_texture: Some(linear("asphalt_04_nor_gl.png")),
-        metallic_roughness_texture: Some(linear("asphalt_04_arm.png")),
-        perceptual_roughness: 1.,
-        base_color: Color::srgb(0.52, 0.55, 0.58),
-        ..default()
-    });
-    let stone = mats.add(StandardMaterial {
-        base_color_texture: Some(assets.load("cobblestone_01.png")),
-        normal_map_texture: Some(linear("cobblestone_01_nor_gl.png")),
-        metallic_roughness_texture: Some(linear("cobblestone_01_arm.png")),
-        perceptual_roughness: 1.,
-        ..default()
-    });
+    let t = s.car.track;
+    circuit_art::course(&mut c, &mut meshes, &mut mats, &assets, t);
+    circuit_art::landscape(&mut c, &mut meshes, &mut mats, &assets, t);
     let mat = |m: &mut Assets<StandardMaterial>, rgb: [u8; 3]| {
         m.add(StandardMaterial {
             base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
             ..default()
         })
     };
-    let grass = mat(&mut mats, [77, 111, 76]);
-    let white = mat(&mut mats, [246, 240, 208]);
-    let red = mat(&mut mats, [208, 73, 54]);
-    let ice = mats.add(StandardMaterial {
-        base_color: Color::srgb(0.65, 0.84, 0.89),
-        perceptual_roughness: 0.13,
-        ..default()
-    });
-
+    let white = mat(&mut mats, [230, 229, 215]);
+    let red = mat(&mut mats, [196, 54, 30]);
     let pine = mat(&mut mats, [37, 81, 62]);
     let mut block = |p: Vec3, size: Vec3, angle: f32, m: &Handle<StandardMaterial>| {
         c.spawn((
@@ -127,51 +117,7 @@ fn setup(
                 .with_scale(size),
         ));
     };
-    block(
-        Vec3::new(0., -0.42, 210.),
-        Vec3::new(1300., 0.6, 1300.),
-        0.,
-        &grass,
-    );
-    let t = s.car.track;
-    for n in 0..240 {
-        let at = n as f64 * 2. + 1.;
-        let a = direction(t, at) as f32;
-        let len = pos(t, at - 1., 0., 0.).distance(pos(t, at + 1., 0., 0.)) + 0.14;
-        let y = (n % 2) as f32 * 0.0005;
-        for (x, width) in [(-4.1, 2.8), (-1.35, 2.7), (1.35, 2.7), (4.1, 2.8)] {
-            let m = match surface(at, x) {
-                Surface::Ice => &ice,
-                Surface::Cobbles => &stone,
-                Surface::Kerb if n % 2 == 0 => &red,
-                Surface::Kerb => &white,
-                _ => &asphalt,
-            };
-            block(pos(t, at, x, y), Vec3::new(width as f32, 0.1, len), a, m)
-        }
-        for x in [-5.35, 5.35] {
-            block(pos(t, at, x, 0.057), Vec3::new(0.13, 0.01, len), a, &white)
-        }
-        if n % 4 == 0 {
-            block(
-                pos(t, at, 0., 0.057),
-                Vec3::new(0.13, 0.012, 1.8),
-                a,
-                &white,
-            )
-        }
-        if n % 30 == 0 {
-            for x in [-6., 6.] {
-                block(pos(t, at, x, 1.1), Vec3::new(0.4, 2.2, 0.4), a, &red)
-            }
-        }
-    }
-    // Start gantry and alternating grid squares share the checkpoint location.
     let a = direction(t, 0.) as f32;
-    for x in [-6., 6.] {
-        block(pos(t, 0., x, 2.4), Vec3::new(0.35, 4.8, 0.35), a, &pine);
-    }
-    block(pos(t, 0., 0., 4.7), Vec3::new(12.5, 0.55, 0.6), a, &red);
     for row in 0..2 {
         for col in 0..20 {
             if (row + col) % 2 == 0 {
@@ -207,7 +153,7 @@ fn setup(
             }
         }
     }
-    if t == Track::Proving {
+    if t.open_lane() {
         for col in 0..20 {
             for row in 0..2 {
                 let m = if (col + row) % 2 == 0 { &white } else { &pine };
@@ -225,7 +171,7 @@ fn setup(
             }
         }
     }
-    for n in 0..14 {
+    for n in 0..if t == Track::Handling { 0 } else { 14 } {
         let at = 182. + n as f64 * 3.5;
         let x = if n % 2 == 0 { -2.7 } else { 2.7 };
         c.spawn((
@@ -253,70 +199,71 @@ fn setup(
             ),
         ));
     }
-    let foliage = meshes.add(Cone::new(1.7, 4.2));
-    for n in 0..160 {
-        let at = (n * 31 % 480) as f64;
-        let x = if n % 2 == 0 { 1. } else { -1. } * (18. + (n * 17 % 60) as f64);
-        let base = pos(t, at, x, 0.);
-        if (0..480).any(|s| base.distance_squared(pos(t, s as f64, 0., 0.)) < 110.) {
-            continue;
-        }
-        let scale = 0.8 + (n % 4) as f32 * 0.23;
-        for (height, radius) in [(2.1, 1.), (3.6, 0.78), (4.8, 0.56)] {
-            c.spawn((
-                Mesh3d(foliage.clone()),
-                MeshMaterial3d(pine.clone()),
-                Transform::from_translation(base + Vec3::Y * height * scale)
-                    .with_scale(Vec3::splat(scale * radius)),
-            ));
-        }
-    }
-    let rock = mat(&mut mats, [113, 143, 145]);
-    for n in 0..32 {
-        let angle = n as f32 * std::f32::consts::TAU / 32.;
-        c.spawn((
-            Mesh3d(foliage.clone()),
-            MeshMaterial3d(rock.clone()),
-            Transform::from_xyz(45. + angle.cos() * 320., 6., angle.sin() * 320.)
-                .with_scale(Vec3::new(48., 12. + (n * 17 % 13) as f32, 43.)),
-        ));
-    }
     c.insert_resource(GlobalAmbientLight {
         color: Color::srgb(0.86, 0.92, 1.),
-        brightness: 480.,
+        brightness: 135.,
         ..default()
     });
     c.spawn((
         Vehicle,
-        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("sedan-sports.glb"))),
+        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/concept.glb"))),
         Transform::default(),
     ));
     if s.ghost.is_some() {
         c.spawn((
             Ghost,
-            Mesh3d(cube),
-            MeshMaterial3d(mats.add(StandardMaterial {
-                base_color: Color::srgba(0.15, 0.9, 1., 0.4),
-                alpha_mode: AlphaMode::Blend,
-                ..default()
-            })),
-            Transform::from_scale(Vec3::new(1.7, 0.8, 4.)),
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/ghost.glb"))),
+            Transform::default(),
         ));
     }
     c.spawn((
         DirectionalLight {
-            illuminance: 11500.,
+            illuminance: 9200.,
+            color: Color::srgb(1., 0.94, 0.83),
             shadow_maps_enabled: true,
             ..default()
         },
-        Transform::from_xyz(60., 80., 25.).looking_at(Vec3::ZERO, Vec3::Y),
+        Transform::from_xyz(55., 44., 80.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    c.spawn((Camera3d::default(), Transform::default()));
+    c.insert_resource(Panorama(assets.load("alpine/sky.png")));
+    c.spawn((
+        Camera3d::default(),
+        DistanceFog {
+            color: Color::srgba(0.66, 0.73, 0.75, 0.46),
+            falloff: FogFalloff::Linear {
+                start: 80.,
+                end: 350.,
+            },
+            ..default()
+        },
+        Transform::default(),
+    ));
+    let font: Handle<Font> = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
+    c.spawn((
+        Speed,
+        Text::new(""),
+        TextFont {
+            font: font.clone().into(),
+            font_size: FontSize::Px(42.),
+            ..default()
+        },
+        TextColor(Color::srgb(1., 0.90, 0.57)),
+        BackgroundColor(Color::srgba(0.035, 0.048, 0.054, 0.92)),
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(28),
+            bottom: px(26),
+            padding: UiRect::axes(px(18), px(6)),
+            ..default()
+        },
+    ));
+
     c.spawn((
         Hud,
         Text::new(""),
         TextFont {
-            font_size: FontSize::Px(20.),
+            font: font.into(),
+            font_size: FontSize::Px(21.),
             ..default()
         },
         TextColor(Color::WHITE),
@@ -329,6 +276,71 @@ fn setup(
             ..default()
         },
     ));
+}
+fn light_sky(
+    mut c: Commands,
+    panorama: Option<Res<Panorama>>,
+    mut images: ResMut<Assets<Image>>,
+    camera: Query<Entity, With<Camera3d>>,
+) {
+    use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
+    let Some(panorama) = panorama else { return };
+    let Some(mut image) = images.get_mut(&panorama.0) else {
+        return;
+    };
+    let Ok(entity) = camera.single() else { return };
+    image
+        .reinterpret_stacked_2d_as_array(6)
+        .expect("six square panorama faces");
+    image.texture_view_descriptor = Some(TextureViewDescriptor {
+        dimension: Some(TextureViewDimension::Cube),
+        ..default()
+    });
+    c.entity(entity).insert((
+        bevy::light::Skybox {
+            image: Some(panorama.0.clone()),
+            brightness: 1250.,
+            ..default()
+        },
+        GeneratedEnvironmentMapLight {
+            environment_map: panorama.0.clone(),
+            intensity: 900.,
+            ..default()
+        },
+    ));
+    c.remove_resource::<Panorama>();
+}
+#[derive(Component)]
+enum WheelAnimation {
+    Steering(Quat),
+    Rolling,
+}
+fn tag_wheels(mut c: Commands, parts: Query<(Entity, &Name, &Transform), Added<Name>>) {
+    for (entity, name, tr) in &parts {
+        let animation = match name.as_str() {
+            "WheelFrontL" | "WheelFrontR" => WheelAnimation::Steering(tr.rotation),
+            name if name.starts_with("Rolling Wheel") => WheelAnimation::Rolling,
+            _ => continue,
+        };
+        c.entity(entity).insert(animation);
+    }
+}
+fn animate_wheels(
+    s: NonSend<Session>,
+    time: Res<Time<Fixed>>,
+    mut wheels: Query<(&WheelAnimation, &mut Transform)>,
+) {
+    let alpha = time.overstep_fraction() as f64;
+    let metres = s.previous.metres + (s.car.metres - s.previous.metres) * alpha;
+    for (part, mut tr) in &mut wheels {
+        tr.rotation = match part {
+            // The authored chassis uses Z up and its axle runs along local X.
+            WheelAnimation::Steering(rest) => {
+                Quat::from_rotation_z(s.input.steer as f32 * 0.48) * *rest
+            }
+            WheelAnimation::Rolling => Quat::from_rotation_x((metres / 0.385) as f32),
+        };
+    }
 }
 fn drive(
     mut s: NonSendMut<Session>,
@@ -472,6 +484,42 @@ fn controls(
             instruments.channel = (instruments.channel + 1) % 8;
         }
     }
+    if v.garage {
+        let keys = [
+            KeyCode::Digit1,
+            KeyCode::Digit2,
+            KeyCode::Digit3,
+            KeyCode::Digit4,
+            KeyCode::Digit5,
+            KeyCode::Digit6,
+            KeyCode::Digit7,
+            KeyCode::Digit8,
+        ];
+        for (key, ch) in keys.into_iter().zip(report::CHANNELS) {
+            if k.just_pressed(key) {
+                let mut selected = s
+                    .opts
+                    .channels
+                    .take()
+                    .unwrap_or_else(|| report::CHANNELS.to_vec());
+                if selected.contains(&ch) {
+                    selected.retain(|v| *v != ch)
+                } else {
+                    selected.push(ch)
+                }
+                s.opts.channels = if selected.len() == 8 {
+                    None
+                } else {
+                    Some(selected)
+                };
+            }
+        }
+        if k.just_pressed(KeyCode::KeyU) {
+            v.logging_message = s
+                .toggle_capture()
+                .unwrap_or_else(|e| format!("Capture: {e}"));
+        }
+    }
     if v.garage
         && k.just_pressed(KeyCode::KeyT)
         && let Some(dir) = &s.opts.out
@@ -567,6 +615,7 @@ fn draw(
         Option<&Camera3d>,
     )>,
     mut hud: Query<&mut Text, With<Hud>>,
+    mut speed: Query<&mut Text, (With<Speed>, Without<Hud>)>,
 ) {
     if s.opts.out.is_some() && stats.0.len() < 500000 {
         stats.0.push(frames.delta_secs() * 1000.)
@@ -588,28 +637,35 @@ fn draw(
         car.track,
         interp(last.s, car.s),
         interp(last.x, car.x),
-        0.07,
+        0.051,
     );
-    let a = direction(car.track, car.s) as f32 + car.yaw as f32;
+    let heading = |c: &Car| direction(c.track, c.s) as f32 + c.yaw as f32;
+    let change = heading(car) - heading(last);
+    let a = heading(last) + change.sin().atan2(change.cos()) * alpha as f32;
     let f = Vec3::new(a.sin(), 0., a.cos());
     for (mut tr, vehicle, ghost, camera) in &mut actors {
         if vehicle.is_some() {
             tr.translation = p;
             tr.rotation = Quat::from_rotation_y(a);
-            tr.scale = Vec3::splat(1.65)
+            tr.scale = Vec3::ONE
         } else if ghost.is_some() {
             if let Some((g, _)) = &s.ghost {
-                tr.translation = pos(g.track, g.s, g.x, 0.7);
+                tr.translation = pos(g.track, g.s, g.x, 0.051);
+                // Fade the silhouette out as the two cars coincide.
+                tr.scale = Vec3::splat(((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.));
                 tr.rotation = Quat::from_rotation_y(direction(g.track, g.s) as f32 + g.yaw as f32)
             }
         } else if camera.is_some() {
             let eye = if v.bonnet {
-                p + f * 1.1 + Vec3::Y * 1.7
+                p + f * 0.53 + Vec3::Y * 1.25
             } else {
-                p - f * 8. + Vec3::Y * 4.4
+                p - f * 6.8 + Vec3::Y * 2.45
             };
-            *tr = Transform::from_translation(eye).looking_at(p + f * 12. + Vec3::Y, Vec3::Y)
+            *tr = Transform::from_translation(eye).looking_at(p + f * 15. + Vec3::Y * 0.9, Vec3::Y)
         }
+    }
+    if let Ok(mut display) = speed.single_mut() {
+        display.0 = format!("{:03.0}  km/h    /    G{}", car.speed * 3.6, car.gear);
     }
     if let Ok(mut h) = hud.single_mut() {
         if v.garage {
@@ -634,6 +690,28 @@ fn draw(
                     }
                 }
             );
+            let signals = report::CHANNELS
+                .iter()
+                .enumerate()
+                .map(|(i, ch)| {
+                    format!(
+                        "{} {} {}",
+                        i + 1,
+                        if s.opts.channels.as_ref().is_none_or(|v| v.contains(ch)) {
+                            "✓"
+                        } else {
+                            "–"
+                        },
+                        ch.key()
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("   ");
+            h.0 += &format!(
+                "\nLog channels    {signals}\nU    USB capture {}    {}",
+                if s.capture.is_some() { "ON" } else { "OFF" },
+                v.logging_message
+            );
             if s.wheel.is_some() && s.replay.is_none() && !s.pilot {
                 h.0 += "\nK calibrate axes    P bind paddles (disarms output)";
                 if let Some(wizard) = &v.wizard {
@@ -653,12 +731,21 @@ fn draw(
             return;
         }
         h.0 = format!(
-            "{}     {:.0} km/h     G{}     Lap {}     {:.1} s\n{}   |   {}\nArrows: accelerate, brake, steer   C camera   Tab data   G garage   Space stop   Esc finish",
-            label(car.s),
-            car.speed * 3.6,
-            car.gear,
+            "LAP {:02}    /    {:05.2} s     •     {}\n{}    /    {}",
             car.s.div_euclid(LENGTH) as u64 + 1,
             instruments.elapsed(car),
+            match (car.track, section(car.s)) {
+                (Track::Circuit, 6)
+                    if car.contacts.contains(&Surface::Ice)
+                        && (car.contacts[0] != car.contacts[1]
+                            || car.contacts[2] != car.contacts[3]) =>
+                    "Split grip  /  ice contact",
+                (Track::Circuit, 5 | 6) if car.contacts.contains(&Surface::Ice) => "Ice contact",
+                (Track::Circuit, 5) if car.s.rem_euclid(LENGTH) < 319. => "Ice ahead",
+                (Track::Circuit, 6) if car.s.rem_euclid(LENGTH) < 381. => "Split grip ahead",
+                (Track::Circuit, 5 | 6) => "Dry asphalt",
+                _ => car.track.segment(car.s),
+            },
             if s.armed {
                 "Wheel output ON"
             } else {
@@ -672,7 +759,7 @@ fn draw(
                 "Driving"
             }
         );
-        h.0 += &format!("\nNext: {}   ", label(car.s + 60.));
+        h.0 += &format!("\nNext   {}    ", car.track.segment(car.s + 60.));
         if let Some(delta) = instruments.delta(car) {
             h.0 += &format!("Delta {delta:+.2} s    ");
         }

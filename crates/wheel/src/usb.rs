@@ -129,6 +129,12 @@ pub struct Capture {
 }
 impl Capture {
     pub fn start(source: &Path, out: &Path, wheel: &Path) -> Result<Self> {
+        Self::open(source, out, wheel, true)
+    }
+    pub fn record(source: &Path, out: &Path, wheel: &Path) -> Result<Self> {
+        Self::open(source, out, wheel, false)
+    }
+    fn open(source: &Path, out: &Path, wheel: &Path, wait_ready: bool) -> Result<Self> {
         use std::io::{BufReader, Write};
         use std::os::unix::fs::OpenOptionsExt;
         let (bus, device) = address(wheel)?;
@@ -136,7 +142,7 @@ impl Capture {
             .read(true)
             .custom_flags(libc::O_NONBLOCK)
             .open(source)?;
-        let mut writer = std::fs::File::create(out)?;
+        let mut writer = std::fs::File::create_new(out)?;
         let endpoint = format!("Io:{bus}:{device:03}:1");
         let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let quit = stop.clone();
@@ -169,9 +175,10 @@ impl Capture {
             writer.flush()?;
             Ok(())
         });
-        if started
-            .recv_timeout(std::time::Duration::from_secs(3))
-            .is_err()
+        if wait_ready
+            && started
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .is_err()
         {
             stop.store(true, std::sync::atomic::Ordering::Release);
             let _ = worker.join();

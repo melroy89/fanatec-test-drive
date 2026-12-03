@@ -1,14 +1,39 @@
 name: Native simulator
 on: [push, pull_request]
+permissions:
+  contents: read
 jobs:
   replay:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable
-      - run: cargo +stable test --workspace --locked --no-default-features
-      - run: cargo +stable build --locked --no-default-features
-      - run: |
-          target/debug/fanatec-test-drive run --headless --scenario regression-suite --out /tmp/drive --record /tmp/run.ftd
-          target/debug/fanatec-test-drive replay /tmp/run.ftd --headless --out /tmp/replay
-          target/debug/fanatec-test-drive compare /tmp/drive /tmp/replay
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --workspace --locked --no-default-features
+      - run: cargo build --locked --no-default-features
+      - name: Record and replay every effect scenario
+        run: |
+          cli=target/debug/fanatec-test-drive
+          for scenario in lap regression-suite condition-gain coefficient-scaling signs mix stationary lifecycle spring-gain signed-boundaries; do
+            "$cli" run --headless --scenario "$scenario" --out "/tmp/$scenario" --record "/tmp/$scenario.ftd"
+            "$cli" replay "/tmp/$scenario.ftd" --headless --out "/tmp/$scenario-replay"
+            "$cli" compare "/tmp/$scenario" "/tmp/$scenario-replay"
+          done
+          "$cli" replay reference-lap.ftd --headless --out /tmp/reference
+          "$cli" compare /tmp/lap /tmp/reference
+          "$cli" run --headless --track handling --telemetry --channels steering,speed --out /tmp/handling
+          "$cli" plot /tmp/handling /tmp/handling.svg --distance
+      - name: Exercise kernel evdev lifecycle and recovery
+        run: |
+          sudo modprobe uinput
+          test_bin=$(cargo test --locked --no-default-features --test virtual_wheel --no-run --message-format=json | jq -r 'select(.executable != null) | .executable')
+          sudo "$test_bin" --ignored --nocapture
+  kernel-fixtures:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends linux-image-generic linux-headers-generic qemu-system-x86 busybox-static cpio zstd
+      - name: Boot the driver decision fixtures in QEMU
+        run: |
+          version=$(find /lib/modules -mindepth 1 -maxdepth 1 -name '*-generic' -printf '%f\n' | sort -V | head -1)
+          sudo install -m 0644 "/boot/vmlinuz-$version" "$RUNNER_TEMP/fixture-kernel"
+          qualification/kernel/run.sh "$version" "$RUNNER_TEMP/fixture-kernel"
