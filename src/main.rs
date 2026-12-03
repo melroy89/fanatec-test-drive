@@ -90,13 +90,19 @@ enum ConditionMode {
     #[default]
     Damper,
     Friction,
+    // Original comparison strengths remain available to recorded drives.
+    #[value(hide = true)]
+    FrictionHigh,
+    /// Driver-tuned medium friction: 15% allowance before game gain.
+    #[value(hide = true)]
+    FrictionMedium,
     Inertia,
 }
 impl ConditionMode {
     fn kind(self) -> Option<u8> {
         match self {
             Self::Damper => None,
-            Self::Friction => Some(11),
+            Self::Friction | Self::FrictionHigh | Self::FrictionMedium => Some(11),
             Self::Inertia => Some(10),
         }
     }
@@ -104,6 +110,8 @@ impl ConditionMode {
         match self {
             Self::Damper => 0,
             Self::Friction => 819,
+            Self::FrictionHigh => 2457,
+            Self::FrictionMedium => 4914,
             Self::Inertia => 491,
         }
     }
@@ -454,6 +462,11 @@ impl Session {
             opts.gain = t.gain;
             opts.solo = t.solo;
             opts.scenario = t.scenario
+        } else if matches!(
+            opts.condition_mode,
+            ConditionMode::Friction | ConditionMode::FrictionHigh
+        ) {
+            opts.condition_mode = ConditionMode::FrictionMedium;
         }
         let explicit_mapping = !opts.axes.is_empty() || !opts.invert.is_empty();
         let explicit_handbrake = opts.handbrake_axis.is_some();
