@@ -357,8 +357,15 @@ fn drive(
     keys: Res<ButtonInput<KeyCode>>,
     w: Query<&Window, With<PrimaryWindow>>,
 ) {
-    if s.armed && w.single().is_ok_and(|w| !w.focused) {
-        let _ = s.disarm();
+    if s.armed && !w.single().is_ok_and(|w| w.focused) {
+        // Wait for the first focus before sending. Losing focus during playback disarms.
+        if s.last_send.is_some() {
+            if let Err(e) = s.disarm() {
+                s.detail = e.to_string();
+                s.done = true;
+            }
+        }
+        return;
     }
     if view.wizard.is_some() || view.binding.is_some() {
         return;
