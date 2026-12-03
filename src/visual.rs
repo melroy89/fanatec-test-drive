@@ -24,7 +24,7 @@ pub(super) struct View {
     settings: Option<drive_settings::Settings>,
     camera_mode: u8,
     fixed_pose: Option<Transform>,
-    focus_disarmed: bool,
+    paused_for_focus: bool,
     pub(super) engineering: bool,
     pub(super) garage: bool,
     inventory: String,
@@ -480,6 +480,41 @@ fn animate_wheels(
         }
     }
 }
+impl View {
+    fn open_garage(&mut self, s: &mut Session) {
+        self.garage = true;
+        if let Err(e) = s.pause() {
+            s.detail = e.to_string();
+            s.done = true;
+        }
+        self.settings = Some(drive_settings::Settings::new(s));
+        self.inventory = inventory(s);
+    }
+
+    fn wait_for_wheel_focus(&mut self, focused: bool, s: &mut Session) -> bool {
+        if focused {
+            if self.paused_for_focus {
+                self.paused_for_focus = false;
+                if let Err(e) = s.resume() {
+                    let _ = s.disarm();
+                    s.detail = e.to_string();
+                    s.done = true;
+                }
+            }
+            return false;
+        }
+        if s.armed && !self.garage && !s.done {
+            match s.pause() {
+                Ok(()) => self.paused_for_focus = true,
+                Err(e) => {
+                    s.detail = e.to_string();
+                    s.done = true;
+                }
+            }
+        }
+        self.paused_for_focus || s.resume_armed
+    }
+}
 fn drive(
     mut s: NonSendMut<Session>,
     mut instruments: ResMut<Instruments>,
@@ -487,12 +522,7 @@ fn drive(
     keys: Res<ButtonInput<KeyCode>>,
     w: Query<&Window, With<PrimaryWindow>>,
 ) {
-    if !w.single().is_ok_and(|w| w.focused) && (s.armed || s.resume_armed) {
-        view.focus_disarmed = true;
-        if let Err(e) = s.disarm() {
-            s.detail = e.to_string();
-            s.done = true;
-        }
+    if view.wait_for_wheel_focus(w.single().is_ok_and(|w| w.focused), &mut s) {
         return;
     }
     // Update owns garage transitions. Skip any catch-up ticks on the opening frame.
@@ -504,6 +534,7 @@ fn drive(
         steer: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
         gas: key(KeyCode::ArrowUp),
         brake: key(KeyCode::ArrowDown),
+        handbrake: key(KeyCode::Space),
         ..Default::default()
     };
     if s.driving == DrivingState::GaragePaused {
@@ -544,12 +575,8 @@ fn controls(
     mut fixed: ResMut<Time<Fixed>>,
 ) {
     let pressed = |key| k.just_pressed(key) || menu.clicked == Some(key);
-    if !window.single().is_ok_and(|w| w.focused) && (s.armed || s.resume_armed) {
-        v.focus_disarmed = true;
-        if let Err(e) = s.disarm() {
-            s.detail = e.to_string();
-            s.done = true;
-        }
+    if v.wait_for_wheel_focus(window.single().is_ok_and(|w| w.focused), &mut s) {
+        return;
     }
     if player_finished_lane(&s) {
         if pressed(KeyCode::Escape) || pressed(KeyCode::Enter) {
@@ -557,27 +584,11 @@ fn controls(
         }
         return;
     }
-    if v.focus_disarmed
-        && !s.done
-        && !v.garage
-        && pressed(KeyCode::Enter)
-        && window.single().is_ok_and(|w| w.focused)
-    {
-        if let Err(e) = s.rearm() {
-            s.detail = e.to_string();
-            s.done = true;
-        }
-        v.focus_disarmed = false;
-    }
     if pressed(KeyCode::KeyG) {
-        v.garage = !v.garage;
-        if v.garage {
-            if let Err(e) = s.pause() {
-                s.detail = e.to_string();
-            }
-            v.settings = Some(drive_settings::Settings::new(&s));
-            v.inventory = inventory(&s);
+        if !v.garage {
+            v.open_garage(&mut s);
         } else {
+            v.garage = false;
             if let Err(e) = s.resume() {
                 let _ = s.disarm();
                 s.detail = e.to_string();
@@ -672,7 +683,6 @@ fn controls(
             }
         }
         if pressed(KeyCode::KeyK) || pressed(KeyCode::KeyP) {
-            v.focus_disarmed = false;
             if let Err(e) = s.disarm() {
                 s.detail = e.to_string();
                 s.done = true;
@@ -860,8 +870,7 @@ fn controls(
         v.fixed_pose = None;
     }
     if pressed(KeyCode::KeyR) && s.replay.is_none() && s.stream.is_none() {
-        v.focus_disarmed = false;
-        if let Err(e) = s.disarm() {
+        if let Err(e) = s.clear_forces_for_reset() {
             s.detail = e.to_string();
             s.done = true
         } else {
@@ -896,9 +905,14 @@ fn controls(
             }
         }
     }
-    if pressed(KeyCode::Space) {
-        v.focus_disarmed = false;
-        if let Err(e) = s.disarm() {
+    if pressed(KeyCode::F1)
+        && !v.garage
+        && !s.done
+        && s.opts.backend != Backend::Trace
+        && window.single().is_ok_and(|w| w.focused)
+    {
+        let result = if s.armed { s.disarm() } else { s.rearm() };
+        if let Err(e) = result {
             s.detail = e.to_string();
             s.done = true
         }
@@ -1107,11 +1121,13 @@ fn draw(
                 _ => car.track.segment(car.s),
             },
             if s.armed {
-                "Wheel output ON"
-            } else if v.focus_disarmed {
-                "Wheel output paused    Enter to resume"
+                "Wheel output ON    F1 to disable"
             } else {
-                "Wheel output OFF"
+                if s.opts.backend == Backend::Trace {
+                    "Wheel output OFF"
+                } else {
+                    "Wheel output OFF    F1 to enable"
+                }
             },
             if s.replay.is_some() {
                 "Replay"
@@ -1167,6 +1183,24 @@ fn draw(
 #[cfg(test)]
 mod driving_view_tests {
     use super::*;
+    #[test]
+    fn wheel_focus_pauses_and_resumes_without_opening_the_garage() {
+        let mut s = crate::session_tests::session(false, false);
+        s.armed = true;
+        let mut view = View::default();
+        assert!(view.wait_for_wheel_focus(false, &mut s));
+        assert!(!s.armed && !view.garage);
+        assert!(!view.wait_for_wheel_focus(true, &mut s));
+        assert!(view.wait_for_wheel_focus(false, &mut s));
+        assert!(!view.garage && s.resume_armed && !s.armed);
+        assert!(!view.wait_for_wheel_focus(true, &mut s));
+        assert!(s.armed);
+        view.open_garage(&mut s);
+        assert!(view.wait_for_wheel_focus(false, &mut s));
+        assert!(!view.wait_for_wheel_focus(true, &mut s));
+        assert!(view.garage && !s.armed);
+    }
+
     #[test]
     fn resting_hubs_fit_the_four_authored_wheel_arches() {
         for (i, (x, y)) in [

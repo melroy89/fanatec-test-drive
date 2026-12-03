@@ -1,6 +1,6 @@
 //! Session boundary regressions, including a real elapsed-time pause when requested.
 use super::*;
-fn session(garage: bool, telemetry: bool) -> Session {
+pub(super) fn session(garage: bool, telemetry: bool) -> Session {
     let Command::Run(mut opts) = Cli::parse_from([
         "ftd",
         "run",
@@ -198,5 +198,19 @@ fn next_drive_preserves_independent_auxiliary_selections() {
         assert_eq!(command.get_args().any(|a| a == "--rpm-leds"), leds);
         assert_eq!(command.get_args().any(|a| a == "--gear-display"), display);
         assert!(!command.get_args().any(|a| a == "--arm-hardware"));
+    }
+}
+
+#[test]
+fn reset_stops_existing_forces_and_preserves_ffb_selection() {
+    let mut s = session(false, false);
+    for armed in [true, false] {
+        s.armed = armed;
+        s.last_send = Some(Instant::now());
+        let stops = s.output.counters().stops;
+        s.clear_forces_for_reset().unwrap();
+        assert_eq!(s.armed, armed);
+        assert!(s.last_send.is_none());
+        assert_eq!(s.output.counters().stops, stops + 1);
     }
 }

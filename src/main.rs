@@ -681,6 +681,18 @@ impl Session {
         self.armed = true;
         Ok(())
     }
+    #[cfg_attr(not(feature = "visual"), allow(dead_code))]
+    fn clear_forces_for_reset(&mut self) -> Result<()> {
+        self.last_send = None;
+        self.last_phase = None;
+        for output in std::iter::once(&mut self.output).chain(self.resistance.iter_mut()) {
+            if let Err(error) = output.stop() {
+                let _ = self.disarm();
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
     fn pause(&mut self) -> Result<()> {
         if self.driving == DrivingState::GaragePaused {
             return Ok(());

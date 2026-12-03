@@ -12,6 +12,8 @@ From the extracted Linux package, run:
 ./fanatec-test-drive play
 ```
 
+With force feedback enabled, losing window focus pauses an active drive and its feedback. Refocusing the game resumes both.
+
 Press **G** for the garage, or launch directly into it with `play --garage`. Use **Drive** for session setup, **Wheel** for bindings, **Response** for the game’s steering dead zone (degrees either side of centre), total steering lock and static or speed-dependent damping, and **Data** for telemetry. On **Response**, click a range to set its value, or use ↑ / ↓ to select and ← / → to adjust. The control guide explains the selected setting. Response settings are saved per wheel profile. **Base** reads the connected driver’s tuning settings. Select a setting, adjust the pending value and click **Apply to wheelbase** to disarm feedback, write it and check the readback. FF is a percentage of the wheelbase’s available force. The driver does not report calibrated torque in Nm. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. **F6** saves the current drive and starts your selection.
 
 Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. The default `trace` backend lets you drive without a wheel. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
@@ -48,8 +50,9 @@ Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a re
 | G | Open the garage. With a wheel in manual play, K calibrates axes and P binds paddles in the active profile. Both disarm forces |
 | [ / ] or F | Adjust game gain or cycle the solo effect during live play |
 | Enter | Resume force feedback after switching away from the game |
-| Space | Disarm wheel forces for the rest of the session |
-| R | Restart a live run before a telemetry file has been opened |
+| Space (hold) | Apply the handbrake when driving with the keyboard |
+| F1 | Toggle wheel forces while driving with force feedback selected |
+| R | Restart a live run with the current FFB setting (before a telemetry file has been opened) |
 | Esc | Finish and write the requested recording and results |
 
 ## Record and compare
