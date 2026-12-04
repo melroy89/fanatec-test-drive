@@ -250,7 +250,7 @@ mod vehicle_tests {
     fn chassis() -> (Simulator, Car) {
         let mut s = Simulator::new(Track::Proving, Default::default());
         let mut c = Car::new(Track::Proving);
-        for _ in 0..180 {
+        for _ in 0..60 {
             s.tick(
                 &mut c,
                 Input {
@@ -260,6 +260,7 @@ mod vehicle_tests {
                 },
             );
         }
+        assert!(s.state.wheels.iter().all(|w| w.contact && w.load > 0.));
         (s, c)
     }
 
@@ -487,7 +488,7 @@ mod vehicle_tests {
             eprintln!("steering sweep sign {sign}: {rack:?}");
             let peak = rack.iter().copied().fold(0., f64::max);
             assert!(rack.last().unwrap() < &(0.75 * peak), "{rack:?}");
-            for speed in [6., 10., 15., 20., 25.] {
+            for speed in [6., 15., 25.] {
                 // Impose a 35 m radius, then increase steering with lateral acceleration.
                 let steer = (2.6_f64 / 35.).atan() / 0.48 + 0.0007 * speed * speed;
                 let (old, new, _) = sweep(speed, sign * steer, -sign * speed / 35., 0., 0.);

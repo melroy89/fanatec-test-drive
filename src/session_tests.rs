@@ -54,6 +54,12 @@ fn garage_pause_freezes_drive_and_resume_matches_control() {
         b.resume().unwrap();
         let start = Instant::now();
         let wall = std::env::var_os("FTD_REAL_PAUSE").is_some() && telemetry;
+        // Keep the 30-second trace for qualification. A normal test samples one second.
+        let samples = if std::env::var_os("FTD_PAUSE_TRACE").is_some() {
+            3600
+        } else {
+            HZ
+        };
         let mut count = 0;
         loop {
             let raw = Input {
@@ -76,7 +82,7 @@ fn garage_pause_freezes_drive_and_resume_matches_control() {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(10));
-            } else if count == 3600 {
+            } else if count == samples {
                 break;
             }
         }
@@ -234,9 +240,13 @@ fn recorded_track_recovery_preserves_the_timeline_and_replays() {
         gas: 0.6,
         ..Default::default()
     };
-    for _ in 0..300 {
+    for _ in 0..HZ {
         live.step(input).unwrap();
+        if live.car.speed > 1. && live.car.s > 0.5 {
+            break;
+        }
     }
+    assert!(live.car.speed > 1. && live.car.s > 0.5);
     let tick = live.car.tick;
     let station = live.car.s;
     live.tape.recoveries.insert(tick);

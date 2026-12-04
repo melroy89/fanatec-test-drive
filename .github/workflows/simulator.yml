@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
-      - run: cargo test --workspace --locked --no-default-features
-      - run: cargo build --locked --no-default-features
+      - run: cargo test --release --workspace --locked --no-default-features
+      - run: cargo build --release --locked --no-default-features
       - name: Record and replay every effect scenario
         run: |
-          cli=target/debug/fanatec-test-drive
+          cli=target/release/fanatec-test-drive
           for scenario in lap regression-suite condition-gain coefficient-scaling signs mix stationary lifecycle spring-gain signed-boundaries; do
             "$cli" run --headless --scenario "$scenario" --out "/tmp/$scenario" --record "/tmp/$scenario.ftd"
             "$cli" replay "/tmp/$scenario.ftd" --headless --out "/tmp/$scenario-replay"
@@ -29,7 +29,7 @@ jobs:
       - name: Exercise kernel evdev lifecycle and recovery
         run: |
           sudo modprobe uinput
-          test_bin=$(cargo test --locked --no-default-features --test virtual_wheel --no-run --message-format=json | jq -r 'select(.target.name == "virtual_wheel" and .executable != null) | .executable')
+          test_bin=$(cargo test --release --locked --no-default-features --test virtual_wheel --no-run --message-format=json | jq -r 'select(.target.name == "virtual_wheel" and .executable != null) | .executable')
           sudo "$test_bin" --ignored --nocapture
   kernel-fixtures:
     runs-on: ubuntu-24.04

@@ -221,6 +221,14 @@ fn linux_effect_lifecycle_disconnect_reconnect_and_watchdog() -> Result<()> {
     ensure!(summary["status"] == "hardware command deadline missed");
     let seen = wheel.disconnect()?;
     ensure!(seen.starts.last() == Some(&0));
+    fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires writable /dev/uinput"]
+fn native_signed_coefficients_reach_the_wheel() -> Result<()> {
+    let dir = std::env::temp_dir().join(format!("ftd-uinput-signed-{}", std::process::id()));
     let mut wheel = Wheel::new(1)?;
     ensure!(wait(launch(
         &wheel,
