@@ -280,6 +280,9 @@ pub struct VehicleState {
     pub engine_omega: f64,
     pub shaft_omega: f64,
     pub clutch_torque: f64,
+    /// Combustion torque after shift assistance, before idle control and clutch transfer.
+    #[serde(skip)]
+    pub engine_drive_torque_nm: f64,
     pub gear: i8,
     pub shift_seconds: f64,
     pub substeps: u64,
@@ -298,6 +301,7 @@ impl Default for VehicleState {
             engine_omega: 90.,
             shaft_omega: 0.,
             clutch_torque: 0.,
+            engine_drive_torque_nm: 0.,
             gear: 1,
             shift_seconds: 0.,
             substeps: 0,
@@ -1115,6 +1119,7 @@ impl Simulator {
                 let matching = ((target - self.state.engine_omega) * IE / 0.09).clamp(-75., 180.);
                 torque += assisted * (1. - engagement) * (matching - torque);
             }
+            self.state.engine_drive_torque_nm = torque;
             const IDLE_OMEGA: f64 = 90.;
             let idle = ((IDLE_OMEGA - self.state.engine_omega) * 8.).clamp(0., 180.);
             self.state.engine_omega += (torque + idle - 0.03 * self.state.engine_omega) * h / IE;

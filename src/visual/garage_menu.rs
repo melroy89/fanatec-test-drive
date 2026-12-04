@@ -416,6 +416,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             });
         }
         for (page, key, label) in [
+            (Page::Drive, KeyCode::KeyS, "Engine volume"),
             (Page::Drive, KeyCode::KeyO, "Rev LEDs"),
             (Page::Drive, KeyCode::KeyY, "Gear display"),
             (Page::Drive, KeyCode::F2, "Course"),
@@ -776,6 +777,7 @@ pub(super) fn labels(
             menu.page.title().to_string()
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
+                KeyCode::KeyS => format!("{}% · S", v.engine_volume),
                 KeyCode::KeyO
                 | KeyCode::KeyY
                 | KeyCode::F2

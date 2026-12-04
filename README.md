@@ -16,6 +16,8 @@ A connected Fanatec wheel starts with force feedback at 75% game gain if support
 
 Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
+In **Garage → Drive**, click **Engine volume** or press **S** to lower it in 10% steps. After mute it returns to 100%. The setting is shared by keyboard and wheel sessions.
+
 ## Drive with a Fanatec wheel
 
 Open the garage and press **K** to calibrate steering, throttle and brake. Follow the prompts and press **Enter** to capture each position. Press **P** to bind your shift paddles. The game saves these settings to the active wheel profile.
@@ -157,3 +159,7 @@ target/headless/release/fanatec-test-drive run --headless
 ```
 
 For hardware scenarios, USB capture commands and measured CSL DD results, see the [driver testing guide](COVERAGE.md). Bundled models and materials are listed in the [asset credits](assets/SOURCES.md).
+
+### Optional engine recordings
+
+Graphical driving and modern replays play a locally supplied Procar bank. Place the four stereo float WAVs in `$XDG_DATA_HOME/fanatec-test-drive/audio/procar/` (default `~/.local/share/fanatec-test-drive/audio/procar/`) under the names `on_low.wav`, `on_midhigh.wav`, `off_lower.wav`, and `off_midhigh.wav`. Pitch follows crankshaft RPM, including at idle and during clutch disengagement. The package ships without the recordings. [Procar sample bank](https://github.com/markeasting/engine-audio/tree/d246a85323e42621dc4c16455806ceeba03da098/public/audio/procar)

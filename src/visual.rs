@@ -1,3 +1,4 @@
+mod audio;
 pub(crate) mod garage_menu;
 mod performance;
 mod race_hud;
@@ -22,6 +23,7 @@ struct FrameStats(Vec<f32>);
 #[derive(Resource, Default)]
 pub(super) struct View {
     settings: Option<drive_settings::Settings>,
+    engine_volume: u8,
     camera_mode: u8,
     fixed_pose: Option<Transform>,
     paused_for_focus: bool,
@@ -65,6 +67,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     app.insert_non_send(outcome.clone());
     app.insert_resource(Instruments::new(&s));
     app.insert_resource(View {
+        engine_volume: audio::volume(),
         garage: s.opts.garage,
         inventory: inventory(&s),
         settings: Some(drive_settings::Settings::new(&s)),
@@ -128,6 +131,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
             ),
         )
         .add_systems(Last, close);
+    audio::install(&mut app, &root);
     let status = app.run();
     if let Some(e) = outcome.borrow_mut().take() {
         anyhow::bail!("{e}")
@@ -581,6 +585,12 @@ fn controls(
         }
     }
     if v.garage && v.wizard.is_none() && v.binding.is_none() {
+        if menu.page == garage_menu::Page::Drive && pressed(KeyCode::KeyS) {
+            v.engine_volume = v.engine_volume.checked_sub(10).unwrap_or(100);
+            if let Err(e) = audio::save_volume(v.engine_volume) {
+                v.setup_message = format!("Could not save engine volume: {e}");
+            }
+        }
         if let Some(settings) = &mut v.settings {
             if menu.page == garage_menu::Page::Drive {
                 if settings.has_rpm_leds && pressed(KeyCode::KeyO) {

@@ -6,6 +6,8 @@ use drive_wheel::{calibrate, device, garage, usb};
 mod circuit_art;
 mod drive_settings;
 #[cfg(feature = "visual")]
+mod engine_audio;
+#[cfg(feature = "visual")]
 mod instruments;
 #[cfg(feature = "visual")]
 mod visual;

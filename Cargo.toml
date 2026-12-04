@@ -12,12 +12,13 @@ serde = {version="1",features=["derive"]}
 serde_json = {version="1",features=["float_roundtrip"]}
 blake3 = "1"
 evdev = "0.13.2"
+hound = {version="3.5",optional=true}
 ctrlc = "3"
-bevy = {version="=0.20.1",optional=true,default-features=false,features=["std","default_app","bevy_winit","x11","multi_threaded","3d_bevy_render","bevy_gltf","smaa_luts","sysinfo_plugin","bevy_ui_render","default_font","png","keyboard","mouse"]}
+bevy = {version="=0.20.1",optional=true,default-features=false,features=["std","default_app","bevy_winit","bevy_audio","x11","multi_threaded","3d_bevy_render","bevy_gltf","smaa_luts","sysinfo_plugin","bevy_ui_render","default_font","png","keyboard","mouse"]}
 
 [features]
 default=["visual"]
-visual=["dep:bevy"]
+visual=["dep:bevy","dep:hound"]
 
 [profile.dev]
 debug=0
@@ -29,3 +30,7 @@ resolver="3"
 [dev-dependencies]
 libc = "0.2"
 linux-raw-sys = { version = "0.12", features = ["ioctl"] }
+
+[[example]]
+name="procar_render"
+required-features=["visual"]
