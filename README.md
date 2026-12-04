@@ -16,7 +16,7 @@ A connected Fanatec wheel starts with force feedback at 75% game gain if support
 
 Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
-In **Garage → Drive**, click **Engine volume** or press **S** to lower it in 10% steps. After mute it returns to 100%. The setting is shared by keyboard and wheel sessions.
+In **Garage → Drive**, **Engine volume** shows the current percentage. Click the row to adjust it. The game saves one volume setting for both keyboard and wheel.
 
 ## Drive with a Fanatec wheel
 
@@ -79,6 +79,7 @@ Recordings and ghosts from the retired Original course require an older build.
 | Any | Tab / G | Cycle garage pages / return to the current drive |
 | Drive | F2 / F3 | Cycle course / controller |
 | Drive | F4 / F5 | Switch manual driving and autopilot / select the next binding profile |
+| Drive | S | Lower engine volume by 10 percentage points. At 0% the engine is muted. Press again for 100%. |
 | Drive | O / Y | Toggle supported rev LEDs / gear display for the next drive |
 | Any | F6 | Save the current drive and start the selected setup |
 | Wheel | K / P | Start steering and pedal calibration / bind shift paddles. Both disarm feedback |

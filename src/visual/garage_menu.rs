@@ -777,7 +777,7 @@ pub(super) fn labels(
             menu.page.title().to_string()
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
-                KeyCode::KeyS => format!("{}% · S", v.engine_volume),
+                KeyCode::KeyS => format!("{}%", v.engine_volume),
                 KeyCode::KeyO
                 | KeyCode::KeyY
                 | KeyCode::F2
