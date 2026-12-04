@@ -118,3 +118,5 @@ hardware acceptance remain separate from simulation and requested-effect traces.
 Parameter set 2 gives the rear tyres 30% more lateral force capacity than the front at the same load and surface grip. Longitudinal capacity retains the original limit. Parameter set 1 recordings replay with the original circular combined-slip limit on both axles.
 
 Parameter set 3 uses a 15% rear lateral capacity increase for a balance between turn-in and rear stability.
+
+Parameter set 4 adds road-speed-based automatic shifts. Set 5 uses 20% extra rear lateral capacity to give the rear tyres a little more cornering margin. Recordings retain their saved setup.

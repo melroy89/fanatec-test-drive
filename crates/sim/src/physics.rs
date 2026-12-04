@@ -8,8 +8,10 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 5;
-pub const PARAMETER_VERSION: u32 = 4;
+pub const GEOMETRY_VERSION: u32 = 6;
+// Rail faces and posts collide with the hull but cannot support the suspension.
+const GUARDRAIL: u128 = 1;
+pub const PARAMETER_VERSION: u32 = 5;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
@@ -55,6 +57,7 @@ pub enum RearGrip {
     Original,
     Plus30,
     Plus15,
+    Plus20,
 }
 
 // Older recordings used a boolean for the first two setups.
@@ -62,7 +65,7 @@ fn write_rear_grip<S: serde::Serializer>(value: &RearGrip, s: S) -> Result<S::Ok
     match value {
         RearGrip::Original => s.serialize_bool(false),
         RearGrip::Plus30 => s.serialize_bool(true),
-        RearGrip::Plus15 => value.serialize(s),
+        RearGrip::Plus15 | RearGrip::Plus20 => value.serialize(s),
     }
 }
 fn read_rear_grip<'de, D: serde::Deserializer<'de>>(d: D) -> Result<RearGrip, D::Error> {
@@ -98,10 +101,9 @@ pub struct Config {
 }
 impl Config {
     pub fn parameter_version(self) -> u32 {
-        if self.road_speed_shifts {
-            return PARAMETER_VERSION;
-        }
         match self.rear_grip {
+            RearGrip::Plus20 => PARAMETER_VERSION,
+            _ if self.road_speed_shifts => 4,
             RearGrip::Original => 1,
             RearGrip::Plus30 => 2,
             RearGrip::Plus15 => 3,
@@ -115,7 +117,7 @@ impl Default for Config {
             differential: Differential::Open,
             road: RoadCondition::Dry,
             lead_car: false,
-            rear_grip: RearGrip::Plus15,
+            rear_grip: RearGrip::Plus20,
             road_speed_shifts: true,
             chassis_hz: 240,
             rotational_steps: 4,
@@ -447,6 +449,7 @@ impl Simulator {
                 ColliderBuilder::trimesh_with_flags(verts, tris, flags)
                     .unwrap()
                     .friction(0.3)
+                    .user_data(GUARDRAIL)
                     .build(),
             );
         }
@@ -462,7 +465,9 @@ impl Simulator {
                 );
             }
             let mut blocks = scenery::huts(track);
+            let post_start = blocks.len();
             blocks.extend(scenery::guardrail_posts(track));
+            let posts = post_start..blocks.len();
             blocks.extend(scenery::bridge_supports(track));
             for fence in scenery::fences(track) {
                 let mut wire = scenery::Block {
@@ -473,10 +478,11 @@ impl Simulator {
                 wire.center[1] = 0.72 + wire.size[1] / 2.;
                 blocks.extend([fence.footing, wire]);
             }
-            for b in blocks {
+            for (index, b) in blocks.into_iter().enumerate() {
                 let [x, y, z] = b.size.map(|v| v / 2.);
                 colliders.insert(
                     ColliderBuilder::cuboid(x, y, z)
+                        .user_data(if posts.contains(&index) { GUARDRAIL } else { 0 })
                         .position(Pose::from_parts(
                             V::from(b.center).into(),
                             UnitQuaternion::from_axis_angle(&V::y_axis(), b.yaw),
@@ -588,6 +594,9 @@ impl Simulator {
             true,
             QueryFilter::default().exclude_collider(self.chassis_collider),
             |h, hit| {
+                if self.geometry_version >= 6 && self.colliders[h].user_data == GUARDRAIL {
+                    return true;
+                }
                 let key = |h: ColliderHandle, hit: &RayIntersection| {
                     (hit.time_of_impact, h.into_raw_parts())
                 };
@@ -859,6 +868,7 @@ impl Simulator {
                             RearGrip::Original => 1.,
                             RearGrip::Plus30 => 1.30,
                             RearGrip::Plus15 => 1.15,
+                            RearGrip::Plus20 => 1.20,
                         }
                     } else {
                         1.0
