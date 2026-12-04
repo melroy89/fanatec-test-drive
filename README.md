@@ -14,9 +14,7 @@ From the extracted Linux package, run:
 
 A connected Fanatec wheel starts with force feedback at 75% game gain if supported. On the keyboard, use **↑ / ↓** for throttle and brake and **← / →** to steer. Gears shift automatically until you use a bound paddle.
 
-Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
-
-In **Garage → Drive**, **Engine volume** shows the current percentage (default 90%). Click the row to adjust it. The game saves one volume setting for both keyboard and wheel.
+Press **G** for the garage, **R** to recover to the track, or **Esc** to finish. Press **~** to toggle the FPS and frame-time graphs.
 
 ## Drive with a Fanatec wheel
 
