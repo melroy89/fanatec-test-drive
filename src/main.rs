@@ -59,7 +59,7 @@ enum Command {
         expected: Vec<u8>,
     },
     Devices,
-    #[command(mut_arg("gain", |arg| arg.default_value("25")))]
+    #[command(mut_arg("gain", |arg| arg.default_value("75")))]
     Play(Options),
     Run(Options),
     Replay {
@@ -147,8 +147,9 @@ struct Options {
     pilot: bool,
     #[arg(long)]
     ticks: Option<u32>,
-    #[arg(long, value_enum, default_value = "trace")]
-    backend: Backend,
+    /// Output backend. Manual driving automatically enables evdev on an FFB wheel.
+    #[arg(long, value_enum)]
+    backend: Option<Backend>,
     #[arg(long)]
     device: Option<PathBuf>,
     #[arg(long)]
@@ -157,6 +158,9 @@ struct Options {
     signed_hardware: bool,
     #[arg(long)]
     wheel: Option<PathBuf>,
+    /// Use keyboard input even when a wheel is connected.
+    #[arg(long, conflicts_with = "wheel")]
+    keyboard: bool,
     #[arg(long)]
     calibration: Option<PathBuf>,
     /// Per-wheel garage binding profile.
@@ -164,8 +168,8 @@ struct Options {
     profile: u8,
     #[arg(long, value_delimiter = ',')]
     paddles: Vec<u16>,
-    /// Game gain in percent (35 for driving, 100 for scripted benches).
-    #[arg(long, default_value_t=100, default_value_if("scenario", "lap", "35"), value_parser=clap::value_parser!(u8).range(0..=100))]
+    /// Game gain in percent (75 for driving).
+    #[arg(long, default_value_t=100, default_value_if("scenario", "lap", "75"), value_parser=clap::value_parser!(u8).range(0..=100))]
     gain: u8,
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=11))]
     solo: Option<u8>,
@@ -372,6 +376,7 @@ impl PedalRange {
     }
 }
 struct Session {
+    backend: Backend,
     mixer: steering_feedback::Mixer,
     worker: Option<continuous::Worker>,
     last_transport: continuous::Stats,
@@ -435,11 +440,7 @@ fn load(p: &Path) -> Result<Tape> {
             .is_none_or(|v| (1..=steering_feedback::REVISION).contains(&v))
             && (t.version == 1
                 || (t.version == physics::PHYSICS_VERSION
-                    && matches!(
-                        t.geometry_version,
-                        Some(2..=physics::GEOMETRY_VERSION)
-                            | Some(physics::PREDICTIVE_CONE_VERSION)
-                    )
+                    && matches!(t.geometry_version, Some(2..=physics::GEOMETRY_VERSION))
                     && t.parameter_version == t.physics.map(physics::Config::parameter_version)
                     && t.physics.is_some_and(|c| [240, 480].contains(&c.chassis_hz)
                         && [4, 8].contains(&c.rotational_steps))))
@@ -513,7 +514,45 @@ impl Session {
                 Ok(c)
             })
             .transpose()?;
-        let wheel = opts.wheel.as_ref().map(DeviceOpen::wheel).transpose()?;
+        let wheel = if let Some(path) = &opts.wheel {
+            Some(DeviceOpen::wheel(path)?)
+        } else if !(auto || opts.headless || opts.pilot || opts.keyboard || replay.is_some()) {
+            let steering = calibration.as_ref().map_or(opts.axes[0], |c| c.axes[0]);
+            nodes().into_iter().find_map(|path| {
+                let wheel = DeviceOpen::wheel(&path).ok()?;
+                let axes = wheel.0.supported_absolute_axes()?;
+                if !axes.contains(evdev::AbsoluteAxisCode(steering)) {
+                    return None;
+                }
+                // A wheelbase exposes force feedback or a dedicated steering axis.
+                if wheel.0.supported_ff().is_none()
+                    && !axes.contains(evdev::AbsoluteAxisCode::ABS_WHEEL)
+                {
+                    return None;
+                }
+                opts.wheel = Some(path);
+                Some(wheel)
+            })
+        } else {
+            None
+        };
+        let default_wheel_ffb = opts.backend.is_none()
+            && !auto
+            && !opts.headless
+            && !opts.pilot
+            && replay.is_none()
+            && opts.scenario == Scenario::Lap
+            && opts.device.is_none()
+            && wheel
+                .as_ref()
+                .is_some_and(|wheel| wheel.0.supported_ff().is_some());
+        let backend = if default_wheel_ffb {
+            opts.device.clone_from(&opts.wheel);
+            opts.arm_hardware = true;
+            Backend::Evdev
+        } else {
+            opts.backend.unwrap_or(Backend::Trace)
+        };
         let supported = if !opts.headless
             && replay.is_none()
             && (opts.rpm_leds.is_none() || opts.gear_display.is_none())
@@ -540,7 +579,7 @@ impl Session {
         };
         ensure!(
             !matches!(opts.scenario, Scenario::Signs | Scenario::SignedBoundaries)
-                || opts.backend == Backend::Trace
+                || backend == Backend::Trace
                 || opts.signed_hardware,
             "signed hardware scenario requires --signed-hardware"
         );
@@ -548,14 +587,14 @@ impl Session {
             opts.solo.is_none_or(|k| matches!(k, 1 | 3..=11)),
             "unknown effect type"
         );
-        let mut output = Output::open(opts.backend, opts.device.as_deref(), opts.arm_hardware)?;
+        let mut output = Output::open(backend, opts.device.as_deref(), opts.arm_hardware)?;
         let resistance = if opts.scenario == Scenario::Mix {
-            let mut second = Output::open(opts.backend, opts.device.as_deref(), opts.arm_hardware)?;
+            let mut second = Output::open(backend, opts.device.as_deref(), opts.arm_hardware)?;
             second.second_damper();
             vec![second]
         } else if opts.scenario == Scenario::Lap {
             (0..3)
-                .map(|_| Output::open(opts.backend, opts.device.as_deref(), opts.arm_hardware))
+                .map(|_| Output::open(backend, opts.device.as_deref(), opts.arm_hardware))
                 .collect::<Result<Vec<_>>>()?
         } else {
             vec![]
@@ -593,7 +632,7 @@ impl Session {
         };
         let capture = if let Some(source) = &opts.usbmon {
             ensure!(
-                opts.backend != Backend::Trace
+                backend != Backend::Trace
                     && !opts.expected_usb.is_empty()
                     && matches!(
                         opts.scenario,
@@ -625,7 +664,7 @@ impl Session {
         let solo = opts.solo;
         let track = opts.track;
         let scenario = opts.scenario;
-        let armed = opts.backend != Backend::Trace;
+        let armed = backend != Backend::Trace;
         let pilot = auto || opts.pilot;
         let mut ghost_simulation = None;
         let mut ghost_recoveries = Default::default();
@@ -672,7 +711,7 @@ impl Session {
         output.begin()?;
         let current_ffb = config.is_some()
             && scenario == Scenario::Lap
-            && opts.backend != Backend::HidPid
+            && backend != Backend::HidPid
             && replay.as_ref().is_none_or(|t| t.ffb_revision.is_some());
         let revision = opts.ffb_revision;
         let revision2_rack = opts.revision2_rack;
@@ -698,6 +737,7 @@ impl Session {
             lock_degrees: 0,
             physical_degrees: 900,
             car,
+            backend,
             opts,
             explicit_mapping,
             explicit_clutch,
@@ -1291,8 +1331,7 @@ impl Session {
                 .last_send
                 .is_none_or(|s| now.duration_since(s) >= Duration::from_millis(35))
             {
-                let unsupported =
-                    self.opts.backend == Backend::HidPid && matches!(e.kind, 3 | 5..=7);
+                let unsupported = self.backend == Backend::HidPid && matches!(e.kind, 3 | 5..=7);
                 if unsupported && self.opts.scenario == Scenario::RegressionSuite {
                     self.output.stop()?;
                     self.skipped.insert(e.kind);
@@ -1454,7 +1493,7 @@ impl Session {
                 }
             }
         }
-        let summary = serde_json::json!({"driver":self.driver_identity,"ffb_settings":self.tape.ffb_revision.map(|r|steering_feedback::settings(r,self.tape.revision2_rack)),"ffb_revision":self.tape.ffb_revision,"physics_version":self.tape.version,"periodic_texture":self.opts.periodic_texture,"last_continuous_session":self.last_transport,"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.opts.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
+        let summary = serde_json::json!({"driver":self.driver_identity,"ffb_settings":self.tape.ffb_revision.map(|r|steering_feedback::settings(r,self.tape.revision2_rack)),"ffb_revision":self.tape.ffb_revision,"physics_version":self.tape.version,"periodic_texture":self.opts.periodic_texture,"last_continuous_session":self.last_transport,"version":1,"ticks":self.car.tick,"track":self.car.track,"scenario":self.opts.scenario,"hash":self.hash.finalize().to_hex().as_str(),"backend":self.backend,"accepted_batches":self.calls,"lap_ticks":self.laps,"sector_ticks":self.sectors,"distance_m":self.car.metres,"device":self.opts.device,"wheel":self.opts.wheel,"gain":self.opts.gain,"solo":self.opts.solo,"unsupported_pid_types":self.skipped,"device_snapshot":self.opts.wheel.as_ref().and_then(|p|inspect(p).ok()).or_else(||{let addr=usb::address(self.opts.device.as_deref()?).ok()?;nodes().iter().find(|p|usb::address(p).ok()==Some(addr)).and_then(|p|inspect(p).ok())}),"driver_srcversion":fs::read_to_string("/sys/module/hid_fanatec/srcversion").ok().map(|v|v.trim().to_owned()),"status":if self.detail.is_empty(){"completed"}else{&self.detail},"capture_files":self.captured_files,"usb":usb_evidence,"torque":"unmeasured"});
         let json = serde_json::to_string_pretty(&summary)?;
         if let Some(p) = &self.opts.out {
             fs::write(p.join("summary.json"), &json)?

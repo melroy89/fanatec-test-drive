@@ -981,7 +981,7 @@ pub(super) fn labels(
             }
         };
         if note.is_some() {
-            let state = match (s.opts.backend, s.resume_armed) {
+            let state = match (s.backend, s.resume_armed) {
                 (Backend::Trace, _) => "FFB off",
                 (_, true) => "FFB resumes on drive",
                 (_, false) => "FFB disarmed",
@@ -991,7 +991,7 @@ pub(super) fn labels(
             }
             val.push_str(&format!(
                 "Active profile {} · {:?} · Gain {}% · {}",
-                s.opts.profile, s.opts.backend, s.opts.gain, state
+                s.opts.profile, s.backend, s.opts.gain, state
             ));
         }
         if txt.0 != val {

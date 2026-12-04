@@ -350,7 +350,7 @@ impl Settings {
             .and_then(|p| garage::output_capabilities(p).ok())
             .unwrap_or_default();
         let controls = s.opts.wheel.clone().map_or(Controls::Keyboard, |p| {
-            Controls::Wheel(p, s.opts.backend != Backend::Trace)
+            Controls::Wheel(p, s.backend != Backend::Trace)
         });
         Self {
             has_rpm_leds,
@@ -369,7 +369,7 @@ impl Settings {
             Track::Circuit => Track::Handling,
             Track::Handling => Track::Proving,
             Track::Proving => Track::Classic,
-            Track::Classic => Track::Circuit,
+            Track::ClubOval | Track::Classic | Track::Original => Track::Circuit,
         };
     }
     pub fn mode(&mut self) {
@@ -421,6 +421,8 @@ impl Settings {
                 Track::Handling => "Handling course",
                 Track::Proving => "Proving straight",
                 Track::Classic => "Classic circuit",
+                Track::ClubOval => "Club oval",
+                Track::Original => "Original circuit",
             }
             .into(),
             KeyCode::F3 => self.controller_label.clone(),
@@ -496,6 +498,8 @@ impl Settings {
                     .arg("--device")
                     .arg(path)
                     .arg("--arm-hardware");
+            } else {
+                cmd.args(["--backend", "trace"]);
             }
             cmd.arg("--wheel").arg(path);
             if self.has_rpm_leds {
@@ -560,6 +564,8 @@ impl Settings {
                     );
                 }
             }
+        } else {
+            cmd.arg("--keyboard");
         }
         for (enabled, flag) in [
             (s.opts.performance_panel, "--performance-panel"),

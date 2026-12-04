@@ -405,7 +405,7 @@ pub(super) fn update(
                 };
                 let output = if s.armed {
                     "FFB on · F1"
-                } else if s.opts.backend == Backend::Trace {
+                } else if s.backend == Backend::Trace {
                     "FFB off"
                 } else {
                     "FFB off · F1"
@@ -432,7 +432,7 @@ pub(super) fn update(
                         s.prev.kind,
                         s.prev.gain,
                         s.calls + s.worker.as_ref().map_or(0, |w| w.stats().uploads),
-                        s.opts.backend,
+                        s.backend,
                         instruments.limited,
                         instruments.caption()
                     );

@@ -241,7 +241,7 @@ fn setup(
             }
         }
     }
-    for n in 0..if t == Track::Handling { 0 } else { 14 } {
+    for n in 0..if t.has_slalom() { 14 } else { 0 } {
         let at = 182. + n as f64 * 3.5;
         let x = if n % 2 == 0 { -2.7 } else { 2.7 };
         c.spawn((
@@ -892,7 +892,7 @@ fn controls(
     if pressed(KeyCode::F1)
         && !v.garage
         && !s.done
-        && s.opts.backend != Backend::Trace
+        && s.backend != Backend::Trace
         && window.single().is_ok_and(|w| w.focused)
     {
         let result = if s.armed { s.disarm() } else { s.rearm() };

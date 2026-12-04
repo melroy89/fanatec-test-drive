@@ -8,7 +8,7 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 6;
+pub const GEOMETRY_VERSION: u32 = 8;
 // Recordings from the predictive cone-contact trial retain their original physics.
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
@@ -18,6 +18,24 @@ pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
 const IW: f64 = 1.6;
+// cone.glb uses a base-level origin, 0.25 m below the simulation body origin.
+fn slalom_cone_shape() -> SharedShape {
+    let mut points = Vec::new();
+    for y in [-0.25, -0.131] {
+        for x in [-1., 1.] {
+            for z in [-1., 1.] {
+                points.push(Point3::new(x * 0.238, y, z * 0.188));
+                points.push(Point3::new(x * 0.188, y, z * 0.238));
+            }
+        }
+    }
+    for i in 0..12 {
+        let (sin, cos) = (i as f64 * std::f64::consts::TAU / 12.).sin_cos();
+        points.push(Point3::new(0.066 * cos, 0.345, 0.066 * sin));
+    }
+    SharedShape::convex_hull(&points).expect("nondegenerate traffic cone hull")
+}
+
 fn gear_ratio(gear: i8) -> f64 {
     (match gear {
         -1 => -3.1,
@@ -494,7 +512,12 @@ impl Simulator {
             }
         }
         let mut cones = vec![];
-        if track != Track::Handling {
+        if track.has_slalom() {
+            let shape = if version >= 8 {
+                slalom_cone_shape()
+            } else {
+                SharedShape::cone(0.25, 0.15)
+            };
             for n in 0..14 {
                 let p = geometry::vertex(
                     track,
@@ -503,14 +526,16 @@ impl Simulator {
                     0.3,
                 );
                 let body = RigidBodyBuilder::dynamic().translation(V::from(p));
-                let body = if version == PREDICTIVE_CONE_VERSION {
+                let body = if version >= 8 {
+                    body.angular_damping(0.8).ccd_enabled(true)
+                } else if version == PREDICTIVE_CONE_VERSION {
                     body.soft_ccd_prediction(0.15)
                 } else {
                     body.ccd_enabled(true)
                 };
                 let h = bodies.insert(body.build());
                 colliders.insert_with_parent(
-                    ColliderBuilder::cone(0.25, 0.15).mass(2.).build(),
+                    ColliderBuilder::new(shape.clone()).mass(2.).build(),
                     h,
                     &mut bodies,
                 );
@@ -1537,6 +1562,29 @@ mod world_tests {
         }
         assert!(sim.bodies[cone].translation().z > start.z + 0.5);
     }
+    #[test]
+    fn fallen_slalom_cone_settles_on_the_grass() {
+        let track = Track::Circuit;
+        let mut sim = Simulator::new(track, Config::default());
+        let cone = sim.cones[0];
+        let body = &mut sim.bodies[cone];
+        body.set_translation(V::from(geometry::vertex(track, 185., -10., 0.4)), true);
+        body.set_rotation(UnitQuaternion::from_axis_angle(&V::z_axis(), 1.3), true);
+        body.set_angvel(V::new(8., 2., 0.), true);
+        body.set_linvel(V::new(0., 0., 2.), true);
+        let mut car = Car::new(track);
+        for _ in 0..10 * crate::HZ {
+            sim.tick(&mut car, Input::default());
+        }
+        let body = &sim.bodies[cone];
+        assert!(
+            body.is_sleeping(),
+            "after 10 s: {:.3} rad/s, {:.3} m/s",
+            body.angvel().norm(),
+            body.linvel().norm()
+        );
+    }
+
     #[test]
     fn roadside_braking_boards_stop_the_chassis_on_both_verges() {
         let track = Track::Proving;

@@ -50,7 +50,11 @@ pub fn braking_boards(track: Track) -> impl Iterator<Item = BrakingBoard> {
     } else {
         (6.4, 1.)
     };
-    let braking_point = if track == Track::Handling {
+    let braking_point = if track == Track::Classic {
+        48.
+    } else if track == Track::ClubOval {
+        crate::CLASSIC_STRAIGHT
+    } else if track == Track::Handling {
         142. + 32. * std::f64::consts::PI
     } else {
         435.

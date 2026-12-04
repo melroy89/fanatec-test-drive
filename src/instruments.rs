@@ -371,6 +371,8 @@ pub(super) fn setup_map(
     let course = match track {
         Track::Circuit => "ALPINE CIRCUIT",
         Track::Classic => "CLASSIC CIRCUIT",
+        Track::ClubOval => "CLUB OVAL",
+        Track::Original => "ORIGINAL CIRCUIT",
         Track::Handling => "HANDLING COURSE",
         Track::Proving => "PROVING STRAIGHT",
     };

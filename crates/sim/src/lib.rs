@@ -15,9 +15,13 @@ pub enum Track {
     Circuit,
     // Preserve the serialized track and state hashes used by first-generation recordings.
     #[serde(rename = "Circuit")]
-    Classic,
+    Original,
     Proving,
     Handling,
+    #[serde(rename = "Classic")]
+    ClubOval,
+    #[serde(rename = "ClassicRoadCircuit")]
+    Classic,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Surface {
@@ -73,7 +77,61 @@ fn handling_point(s: f64) -> [f64; 2] {
     }
     [x + remaining * heading.sin(), z + remaining * heading.cos()]
 }
+// Two mirrored halves. Stations measure metres along both straights and arcs.
+pub const CLASSIC_STRAIGHT: f64 = 80.;
+const CLASSIC_RADIUS: f64 = 44.;
+const CLASSIC_TURN: f64 = CLASSIC_RADIUS * std::f64::consts::FRAC_PI_2;
+const CLASSIC_LINK: f64 = LENGTH / 2. - CLASSIC_STRAIGHT - 2. * CLASSIC_TURN;
+
+fn oval_point(s: f64) -> [f64; 2] {
+    let lap = s.rem_euclid(LENGTH);
+    let at = lap % (LENGTH / 2.);
+    let bend = at - CLASSIC_STRAIGHT;
+    let [x, z] = if bend <= 0. {
+        [0., at]
+    } else if bend < CLASSIC_TURN {
+        let (sin, cos) = (bend / CLASSIC_RADIUS).sin_cos();
+        [
+            CLASSIC_RADIUS * (1. - cos),
+            CLASSIC_STRAIGHT + CLASSIC_RADIUS * sin,
+        ]
+    } else if bend < CLASSIC_TURN + CLASSIC_LINK {
+        [
+            CLASSIC_RADIUS + bend - CLASSIC_TURN,
+            CLASSIC_STRAIGHT + CLASSIC_RADIUS,
+        ]
+    } else {
+        let (sin, cos) = ((bend - CLASSIC_TURN - CLASSIC_LINK) / CLASSIC_RADIUS).sin_cos();
+        [
+            CLASSIC_RADIUS + CLASSIC_LINK + CLASSIC_RADIUS * sin,
+            CLASSIC_STRAIGHT + CLASSIC_RADIUS * cos,
+        ]
+    };
+    if lap < LENGTH / 2. {
+        [x, z]
+    } else {
+        [2. * CLASSIC_RADIUS + CLASSIC_LINK - x, CLASSIC_STRAIGHT - z]
+    }
+}
+
+fn oval_sections() -> [(f64, &'static str); 8] {
+    let half = LENGTH / 2.;
+    [
+        (0., "Pit straight"),
+        (CLASSIC_STRAIGHT, "Turn one"),
+        (CLASSIC_STRAIGHT + CLASSIC_TURN, "North link"),
+        (half - CLASSIC_TURN, "Turn two"),
+        (half, "Back straight"),
+        (half + CLASSIC_STRAIGHT, "Turn three"),
+        (half + CLASSIC_STRAIGHT + CLASSIC_TURN, "South link"),
+        (LENGTH - CLASSIC_TURN, "Final turn"),
+    ]
+}
+
 impl Track {
+    pub fn has_slalom(self) -> bool {
+        !matches!(self, Self::Classic | Self::ClubOval | Self::Handling)
+    }
     pub fn open_lane(self) -> bool {
         matches!(self, Self::Proving | Self::Handling)
     }
@@ -89,8 +147,29 @@ impl Track {
             (142. + 2. * turn + 22. * TAU / 2., "Return straight"),
         ]
     }
+    fn closed_sections(self) -> [(f64, &'static str); 8] {
+        if self == Self::ClubOval {
+            return oval_sections();
+        }
+        [
+            (0., "Pit straight"),
+            (40., "North sweeper"),
+            (120., "Ridge esses"),
+            (185., "Carousel"),
+            (260., "Back run"),
+            (304., "Valley left"),
+            (354., "South double apex"),
+            (435., "Home stretch"),
+        ]
+    }
     pub fn segment(self, s: f64) -> &'static str {
-        if self == Track::Handling {
+        if matches!(self, Track::Classic | Track::ClubOval) {
+            self.closed_sections()
+                .into_iter()
+                .rev()
+                .find(|(start, _)| s.rem_euclid(LENGTH) >= *start)
+                .map_or("Pit straight", |(_, name)| name)
+        } else if self == Track::Handling {
             Self::handling_segments()
                 .into_iter()
                 .rev()
@@ -101,6 +180,13 @@ impl Track {
         }
     }
     pub fn next_segment(self, s: f64) -> &'static str {
+        if matches!(self, Track::Classic | Track::ClubOval) {
+            return self
+                .closed_sections()
+                .into_iter()
+                .find(|(start, _)| *start > s.rem_euclid(LENGTH))
+                .map_or("Pit straight", |(_, name)| name);
+        }
         if self == Track::Handling {
             return Self::handling_segments()
                 .into_iter()
@@ -115,13 +201,37 @@ impl Track {
 }
 // A closed Catmull–Rom centreline. The metric converts world travel to track parameter.
 pub fn point(t: Track, s: f64) -> [f64; 2] {
+    if t == Track::ClubOval {
+        return oval_point(s);
+    }
     if t == Track::Handling {
         return handling_point(s);
     }
     if t == Track::Proving {
         return [0., s];
     }
-    let knots: &[[f64; 2]] = if t == Track::Circuit {
+    let knots: &[[f64; 2]] = if t == Track::Classic {
+        &[
+            [0., 0.],
+            [0., 115.],
+            [0., 216.],
+            [96., 286.],
+            [202., 281.],
+            [276., 218.],
+            [343., 163.],
+            [432., 163.],
+            [504., 101.],
+            [502., 7.],
+            [432., -60.],
+            [329., -79.],
+            [238., -62.],
+            [161., -118.],
+            [101., -199.],
+            [22., -211.],
+            [-29., -142.],
+            [0., -77.],
+        ]
+    } else if t == Track::Circuit {
         &[
             [0., 0.],
             [2., 46.],
@@ -181,6 +291,18 @@ fn wrap(a: f64) -> f64 {
 pub fn surface(track: Track, s: f64, x: f64) -> Surface {
     if x.abs() > 5.5 {
         return Surface::Grass;
+    }
+    if matches!(track, Track::Classic | Track::ClubOval) {
+        let ice = if track == Track::Classic {
+            14.0..16.0
+        } else {
+            266.0..274.0
+        };
+        return if x < -2.7 && ice.contains(&s.rem_euclid(LENGTH)) {
+            Surface::Ice
+        } else {
+            Surface::Asphalt
+        };
     }
     if track == Track::Handling {
         return Surface::Asphalt;
@@ -276,18 +398,17 @@ impl Car {
             alignment_clipped: false,
         }
     }
-    fn curve(&self) -> f64 {
-        wrap(direction(self.track, self.s + 0.5) - direction(self.track, self.s - 0.5))
-            / self.metric()
+    fn curve(&self, at: f64) -> f64 {
+        wrap(direction(self.track, at + 0.5) - direction(self.track, at - 0.5)) / self.metric(at)
     }
-    fn metric(&self) -> f64 {
-        let a = point(self.track, self.s - 0.5);
-        let b = point(self.track, self.s + 0.5);
+    fn metric(&self, at: f64) -> f64 {
+        let a = point(self.track, at - 0.5);
+        let b = point(self.track, at + 0.5);
         (b[0] - a[0]).hypot(b[1] - a[1])
     }
     pub fn pilot(&self) -> Input {
         let target = match section(self.s) {
-            _ if self.track == Track::Handling => 0.,
+            _ if !self.track.has_slalom() => 0.,
             4 => 3.1,
             3 => 1.3 * (self.s * 0.12).sin(),
             _ => 0.,
@@ -300,9 +421,22 @@ impl Car {
         } else {
             matches!(section(self.s), 5 | 6)
         };
-        let v = if slow { 7. } else { 11. };
+        let curvature = self.curve(self.s);
+        let v = if self.track == Track::Classic {
+            // Target 5 m/s² lateral acceleration and brake before a tightening bend.
+            let upcoming = self.curve(self.s + 6.);
+            (5.0 / curvature.abs().max(upcoming.abs()).max(0.001))
+                .sqrt()
+                .clamp(12., 23.)
+        } else if self.track == Track::ClubOval {
+            14.
+        } else if slow {
+            7.
+        } else {
+            11.
+        };
         Input {
-            steer: ((self.curve() * 2.6).atan() / 0.48 + (target - self.x) * 0.13
+            steer: ((curvature * 2.6).atan() / 0.48 + (target - self.x) * 0.13
                 - self.yaw * 1.7
                 - self.lateral * 0.03)
                 .clamp(-1., 1.),
@@ -324,7 +458,7 @@ impl Car {
         {
             let mat = surface(
                 self.track,
-                self.s + (z * self.yaw.cos() - x * self.yaw.sin()) / self.metric(),
+                self.s + (z * self.yaw.cos() - x * self.yaw.sin()) / self.metric(self.s),
                 self.x + x * self.yaw.cos() + z * self.yaw.sin(),
             );
             self.contacts[n] = mat;
@@ -346,8 +480,8 @@ impl Car {
                 front += side
             }
         }
-        let curvature = self.curve();
-        let metric = self.metric();
+        let curvature = self.curve(self.s);
+        let metric = self.metric(self.s);
         self.speed = (self.speed
             + DT * (fx / 1200. - 0.09 * self.speed - 0.004 * self.speed.powi(2)))
         .clamp(0., 50.);
@@ -462,6 +596,47 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn club_oval_has_sweeping_turns_and_a_dry_driving_line() {
+        let track = Track::ClubOval;
+        let mut icy_edge_metres = 0.;
+        for n in 0..960 {
+            let at = (n as f64 + 0.5) * 0.5;
+            let curvature = wrap(direction(track, at + 0.25) - direction(track, at - 0.25)) / 0.5;
+            assert!(curvature.abs() <= 1. / 43.9, "tight turn at {at}");
+            for x in [-2.7, 0., 2.7, 5.] {
+                assert_eq!(surface(track, at, x), Surface::Asphalt);
+            }
+            if surface(track, at, -5.) == Surface::Ice {
+                icy_edge_metres += 0.5;
+                assert_eq!(track.segment(at), "Back straight");
+                assert!(curvature.abs() < 1e-8);
+            }
+        }
+        assert_eq!(icy_edge_metres, 8.);
+    }
+
+    #[test]
+    fn classic_links_left_and_right_turns_on_a_dry_line() {
+        let car = Car::new(Track::Classic);
+        let mut turns = Vec::new();
+        let mut length = 0.;
+        for n in 0..4800 {
+            let at = n as f64 / 10.;
+            let curvature = car.curve(at);
+            assert!(curvature.abs() < 1. / 24., "tight bend at {at}");
+            if curvature.abs() > 1. / 125. && turns.last() != Some(&curvature.signum()) {
+                turns.push(curvature.signum());
+            }
+            length += car.metric(at) * 0.1;
+            for x in [-2., 0., 2.] {
+                assert_eq!(surface(car.track, at, x), Surface::Asphalt);
+            }
+        }
+        assert!(turns.len() >= 5);
+        assert!((1700.0..1760.).contains(&length));
+    }
+
     #[test]
     fn alpine_corners_have_room_for_both_road_edges() {
         for n in 0..4800 {
