@@ -13,7 +13,7 @@ pub const GEOMETRY_VERSION: u32 = 8;
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
 const GUARDRAIL: u128 = 1;
-pub const PARAMETER_VERSION: u32 = 5;
+pub const PARAMETER_VERSION: u32 = 7;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
@@ -116,13 +116,22 @@ pub struct Config {
     pub rear_grip: RearGrip,
     #[serde(default)]
     pub road_speed_shifts: bool,
+    #[serde(default)]
+    pub coordinated_shifts: bool,
+    #[serde(default)]
+    pub firm_shifts: bool,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
 }
 impl Config {
+    fn shift_duration(self) -> f64 {
+        if self.firm_shifts { 0.225 } else { 0.18 }
+    }
     pub fn parameter_version(self) -> u32 {
         match self.rear_grip {
-            RearGrip::Plus20 => PARAMETER_VERSION,
+            _ if self.firm_shifts => PARAMETER_VERSION,
+            _ if self.coordinated_shifts => 6,
+            RearGrip::Plus20 => 5,
             _ if self.road_speed_shifts => 4,
             RearGrip::Original => 1,
             RearGrip::Plus30 => 2,
@@ -139,6 +148,8 @@ impl Default for Config {
             lead_car: false,
             rear_grip: RearGrip::Plus20,
             road_speed_shifts: true,
+            coordinated_shifts: true,
+            firm_shifts: false,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -707,8 +718,11 @@ impl Simulator {
             ..input
         };
         if input.shift != 0 && self.state.shift_seconds <= 0. {
-            self.state.gear = (self.state.gear + input.shift).clamp(-1, 6);
-            self.state.shift_seconds = 0.18;
+            let candidate = self.state.gear.saturating_add(input.shift).clamp(-1, 6);
+            if !self.config.coordinated_shifts || self.shift_allowed(candidate, car.speed, false) {
+                self.state.gear = candidate;
+                self.state.shift_seconds = self.config.shift_duration();
+            }
             car.manual = true;
         }
         if !car.manual && self.state.shift_seconds <= 0. {
@@ -739,8 +753,12 @@ impl Simulator {
             // Require a sustained request for a quarter second at 120 Hz.
             let confirm_ticks = if self.config.road_speed_shifts { 30 } else { 1 };
             if self.shift_request_ticks.abs() >= confirm_ticks {
-                self.state.gear += request;
-                self.state.shift_seconds = 0.18;
+                let candidate = self.state.gear + request;
+                if !self.config.coordinated_shifts || self.shift_allowed(candidate, car.speed, true)
+                {
+                    self.state.gear = candidate;
+                    self.state.shift_seconds = self.config.shift_duration();
+                }
                 self.shift_request_ticks = 0;
             }
         }
@@ -1066,28 +1084,55 @@ impl Simulator {
             self.lead_vehicle = Some(lead);
         }
     }
+    fn shift_allowed(&self, candidate: i8, speed: f64, automatic: bool) -> bool {
+        let rpm = speed * gear_ratio(candidate) / R * 60. / std::f64::consts::TAU;
+        candidate != self.state.gear
+            && (candidate == 0
+                || (rpm >= -100.
+                    && rpm < 7000.
+                    && (!automatic || candidate <= self.state.gear || rpm >= 1000.)))
+    }
     fn rotations(&mut self, input: Input, reaction: [f64; 4], dt: f64) {
         let h = dt / self.config.rotational_steps as f64;
         for _ in 0..self.config.rotational_steps {
             let ratio = gear_ratio(self.state.gear);
             let avg = (self.state.wheels[2].omega + self.state.wheels[3].omega) * 0.5;
             let rpm = self.state.engine_omega * 60. / std::f64::consts::TAU;
-            let torque = if rpm < 7000. {
+            let shifting = self.config.coordinated_shifts && self.state.shift_seconds > 0.;
+            // A longer torque interruption and a shorter progressive take-up separate the two cues.
+            let take_up = if self.config.firm_shifts { 0.065 } else { 0.09 };
+            let progress = (1. - self.state.shift_seconds / take_up).clamp(0., 1.);
+            let engagement = progress * progress * (3. - 2. * progress);
+            let mut torque = if rpm < 7000. {
                 input.gas * 270. * (1. - 0.25 * ((rpm - 4000.) / 4000.).powi(2)).max(0.)
             } else {
                 0.
             };
+            if shifting && ratio != 0. {
+                // Bounded engine braking or throttle blip to approach the new shaft speed.
+                let assisted = 1. - input.clutch.clamp(0., 1.);
+                let target = (avg * ratio).clamp(90., 7000. * std::f64::consts::TAU / 60.);
+                let matching = ((target - self.state.engine_omega) * IE / 0.09).clamp(-75., 180.);
+                torque += assisted * (1. - engagement) * (matching - torque);
+            }
             const IDLE_OMEGA: f64 = 90.;
             let idle = ((IDLE_OMEGA - self.state.engine_omega) * 8.).clamp(0., 180.);
             self.state.engine_omega += (torque + idle - 0.03 * self.state.engine_omega) * h / IE;
             // Open the automatic clutch below idle when the driver lifts off.
             let below_idle = avg * ratio < IDLE_OMEGA;
-            let coupling = if self.state.shift_seconds > 0. || (input.gas <= 0. && below_idle) {
+            let coupling = if (!shifting && self.state.shift_seconds > 0.)
+                || (input.gas <= 0. && below_idle)
+            {
                 0.
             } else {
                 (1. - input.clutch.clamp(0., 1.))
                     * 420.
                     * (input.gas * 4. + avg.abs() / 10.).clamp(0., 1.)
+            };
+            let coupling = if shifting {
+                coupling * engagement
+            } else {
+                coupling
             };
             let impulse = clutch_impulse(self.state.engine_omega, avg, ratio, coupling, h);
             self.state.clutch_torque = impulse / h;
@@ -1219,6 +1264,62 @@ mod tests {
             assert_eq!(sim.state.gear, expected);
         }
     }
+    #[test]
+    fn rejected_paddle_requests_keep_drive_engaged() {
+        for (gear, shift, speed) in [(6, 1, 25.), (2, -1, 40.), (0, -1, 8.)] {
+            let (mut sim, mut car) = setup();
+            sim.state.gear = gear;
+            car.speed = speed;
+            sim.tick(
+                &mut car,
+                Input {
+                    shift,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(sim.state.gear, gear);
+            assert_eq!(sim.state.shift_seconds, 0.);
+        }
+    }
+
+    #[test]
+    fn clutch_take_up_and_engine_matching_follow_the_selected_ratio() {
+        for (gear, initial_ratio, gas, clutch) in [
+            (3, 2, 0.2, 0.),
+            (3, 2, 1., 0.),
+            (2, 3, 0., 0.),
+            (2, 3, 0., 1.),
+        ] {
+            let (mut sim, _) = setup();
+            let wheel_speed = 45.;
+            sim.state.gear = gear;
+            sim.state.shift_seconds = sim.config.shift_duration();
+            sim.state.engine_omega = wheel_speed * gear_ratio(initial_ratio);
+            let initial = sim.state.engine_omega;
+            let input = Input {
+                gas,
+                clutch,
+                brake: if gear == 2 { 0.1 } else { 0. },
+                ..Default::default()
+            };
+            for tick in 0..15 {
+                for wheel in &mut sim.state.wheels {
+                    wheel.omega = wheel_speed;
+                }
+                sim.rotations(input, [0.; 4], DT);
+                if tick < 10 || clutch == 1. {
+                    assert_eq!(sim.state.clutch_torque, 0.);
+                }
+                if tick == 9 && clutch == 0. {
+                    assert_eq!(sim.state.engine_omega > initial, gear == 2);
+                }
+            }
+            if clutch == 0. {
+                assert!(sim.state.clutch_torque.abs() > 1. && sim.state.clutch_torque.abs() < 420.);
+            }
+        }
+    }
+
     #[test]
     fn contact_queries_exclude_the_chassis_from_inside() {
         let (s, _) = setup();

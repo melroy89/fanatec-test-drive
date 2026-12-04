@@ -68,7 +68,7 @@ struct ShiftPulse {
     delivered: f64,
 }
 impl ShiftPulse {
-    fn sample(&mut self, gear: i8, delay: f64, torque: f64, strength: u8, room: f64) -> f64 {
+    fn sample(&mut self, gear: i8, torque: f64, strength: u8, room: f64) -> f64 {
         if self
             .previous_gear
             .replace(gear)
@@ -80,7 +80,7 @@ impl ShiftPulse {
             self.samples_left = 0;
         }
         self.previous_load = torque.abs();
-        if delay <= 0. && self.previous_load > 1. {
+        if self.previous_load > 1. {
             if let Some(peak) = self.pending_peak.take() {
                 self.peak = peak;
                 self.samples_left = 12;
@@ -354,7 +354,6 @@ impl Mixer {
             };
             self.texture += g.shift.sample(
                 dynamics.gear,
-                dynamics.shift_seconds,
                 dynamics.clutch_torque,
                 self.shift_strength,
                 room,

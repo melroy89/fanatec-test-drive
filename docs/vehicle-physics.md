@@ -119,4 +119,4 @@ Parameter set 2 gives the rear tyres 30% more lateral force capacity than the fr
 
 Parameter set 3 uses a 15% rear lateral capacity increase for a balance between turn-in and rear stability.
 
-Parameter set 4 adds road-speed-based automatic shifts. Set 5 uses 20% extra rear lateral capacity to give the rear tyres a little more cornering margin. Recordings retain their saved setup.
+Parameter set 4 adds road-speed-based automatic shifts. Set 5 uses 20% extra rear lateral capacity to give the rear tyres a little more cornering margin. New drives use set 6, with a 90 ms torque interruption and 90 ms of progressive clutch take-up. Recordings made with set 7 retain their firmer shift timing. Paddle shifts respect the clutch pedal and reject over-revs. Recordings retain their saved setup.

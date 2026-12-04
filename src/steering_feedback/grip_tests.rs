@@ -511,11 +511,11 @@ fn shift_pulse_waits_for_takeup_and_respects_headroom() {
             maximum: 0.22,
             ..Default::default()
         };
-        assert_eq!(pulse.sample(from, 0., load, strength, room), 0.);
-        assert_eq!(pulse.sample(to, 0.18, 0., strength, room), 0.);
-        assert_eq!(pulse.sample(to, 0., 0., strength, room), 0.);
+        assert_eq!(pulse.sample(from, load, strength, room), 0.);
+        assert_eq!(pulse.sample(to, 0., strength, room), 0.);
+        assert_eq!(pulse.sample(to, 0., strength, room), 0.);
         (0..24)
-            .map(|_| pulse.sample(to, 0., 300., strength, room))
+            .map(|_| pulse.sample(to, 300., strength, room))
             .collect()
     }
     let hard = shift(3, 2, 270., 100, 1.);
