@@ -424,7 +424,7 @@ fn load(p: &Path) -> Result<Tape> {
             .is_none_or(|v| (1..=steering_feedback::REVISION).contains(&v))
             && (t.version == 1
                 || (t.version == physics::PHYSICS_VERSION
-                    && matches!(t.geometry_version, Some(2 | 3 | physics::GEOMETRY_VERSION))
+                    && matches!(t.geometry_version, Some(2..=physics::GEOMETRY_VERSION))
                     && t.parameter_version == t.physics.map(physics::Config::parameter_version)
                     && t.physics.is_some_and(|c| [240, 480].contains(&c.chassis_hz)
                         && [4, 8].contains(&c.rotational_steps))))

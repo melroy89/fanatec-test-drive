@@ -1,5 +1,6 @@
 pub mod geometry;
 pub mod physics;
+pub mod scenery;
 pub mod transforms;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::TAU;

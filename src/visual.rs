@@ -112,7 +112,6 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::meters,
                 garage_menu::guide,
                 garage_menu::live_inputs,
-                circuit_art::face_trees,
                 instruments::graph,
             )
                 .chain(),
@@ -163,7 +162,14 @@ fn setup(
         t,
         s.tape.geometry_version.unwrap_or(2),
     );
-    circuit_art::landscape(&mut c, &mut meshes, &mut mats, &assets, t);
+    circuit_art::landscape(
+        &mut c,
+        &mut meshes,
+        &mut mats,
+        &assets,
+        t,
+        s.tape.geometry_version.unwrap_or(2),
+    );
     let mat = |m: &mut Assets<StandardMaterial>, rgb: [u8; 3]| {
         m.add(StandardMaterial {
             base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
@@ -298,6 +304,12 @@ fn setup(
     let sky = assets.load("alpine/sky.ktx2");
     c.spawn((
         Camera3d::default(),
+        bevy::anti_alias::smaa::Smaa::default(),
+        bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening {
+            sharpening_strength: 0.35,
+            ..default()
+        },
+        Msaa::Sample4,
         bevy::light::Skybox {
             image: Some(sky.clone()),
             brightness: 1250.,
@@ -829,7 +841,7 @@ fn controls(
             let track = s.opts.track;
             if let Some(sim) = &mut s.simulation {
                 let config = sim.config;
-                *sim = physics::Simulator::new(track, config);
+                *sim = physics::Simulator::with_geometry(track, config, sim.geometry_version());
             }
             if let Some(sim) = &s.simulation {
                 s.car.dynamics = Some(sim.state.clone());
@@ -850,7 +862,11 @@ fn controls(
             s.submissions = 0;
             s.calls = 0;
             if let Some(sim) = &mut s.ghost_simulation {
-                *sim = physics::Simulator::new(sim.track(), sim.config);
+                *sim = physics::Simulator::with_geometry(
+                    sim.track(),
+                    sim.config,
+                    sim.geometry_version(),
+                );
             }
             if let Some((g, _)) = &mut s.ghost {
                 *g = Car::new(g.track)

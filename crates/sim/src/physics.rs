@@ -8,7 +8,7 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 4;
+pub const GEOMETRY_VERSION: u32 = 5;
 pub const PARAMETER_VERSION: u32 = 4;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
@@ -372,6 +372,9 @@ fn spawn_height(track: Track, station: f64) -> f64 {
     geometry::height(track, station, 0.) - ANCHORS[0][2] + WheelState::default().length + R
 }
 impl Simulator {
+    pub fn geometry_version(&self) -> u32 {
+        self.geometry_version
+    }
     pub fn track(&self) -> Track {
         self.track
     }
@@ -446,6 +449,41 @@ impl Simulator {
                     .friction(0.3)
                     .build(),
             );
+        }
+        if version >= 5 {
+            use crate::scenery;
+            for tree in scenery::forest(track) {
+                let [x, _, z] = tree.base;
+                let half = tree.height * 0.5;
+                colliders.insert(
+                    ColliderBuilder::cone(half, tree.radius())
+                        .translation(V::new(x, half, z))
+                        .build(),
+                );
+            }
+            let mut blocks = scenery::huts(track);
+            blocks.extend(scenery::guardrail_posts(track));
+            blocks.extend(scenery::bridge_supports(track));
+            for fence in scenery::fences(track) {
+                let mut wire = scenery::Block {
+                    center: fence.footing.center,
+                    size: [0.07, scenery::FENCE_HEIGHT - 0.72, fence.footing.size[2]],
+                    yaw: fence.footing.yaw,
+                };
+                wire.center[1] = 0.72 + wire.size[1] / 2.;
+                blocks.extend([fence.footing, wire]);
+            }
+            for b in blocks {
+                let [x, y, z] = b.size.map(|v| v / 2.);
+                colliders.insert(
+                    ColliderBuilder::cuboid(x, y, z)
+                        .position(Pose::from_parts(
+                            V::from(b.center).into(),
+                            UnitQuaternion::from_axis_angle(&V::y_axis(), b.yaw),
+                        ))
+                        .build(),
+                );
+            }
         }
         let mut cones = vec![];
         if track != Track::Handling {
@@ -1498,6 +1536,27 @@ mod world_tests {
                 sim.tick(&mut car, Input::default());
                 assert!((sim.bodies[sim.chassis].translation() - post).dot(&forward) < 0.);
             }
+        }
+    }
+
+    #[test]
+    fn tree_trunks_stop_the_chassis_only_in_the_new_world() {
+        let t = Track::Proving;
+        let tree = crate::scenery::forest(t)
+            .into_iter()
+            .find(|tree| tree.base[0].abs() > 55.)
+            .unwrap();
+        for version in [4, 5] {
+            let mut sim = Simulator::with_geometry(t, Config::default(), version);
+            let mut car = Car::new(t);
+            let [x, _, z] = tree.base;
+            let body = &mut sim.bodies[sim.chassis];
+            body.set_translation(V::new(x - 4., 0.65, z), true);
+            body.set_linvel(V::new(13., 0., 0.), true);
+            for _ in 0..55 {
+                sim.tick(&mut car, Input::default());
+            }
+            assert_eq!(sim.bodies[sim.chassis].translation().x < x, version == 5);
         }
     }
 

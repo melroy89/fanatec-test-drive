@@ -4,6 +4,7 @@
 runner call `Simulator::tick`; rendering never advances a separate physics world.
 Version-1 recordings retain `Car::step`, the original centreline integrator.
 Version-2 tapes identify their physics, geometry, parameters and configuration.
+Geometry revision 5 adds solid tree trunks and guardrail posts, plus marshal shelters, catch fencing and bridge supports on the Alpine circuit. Replays use the geometry revision recorded in the tape.
 
 ## Frames and signs
 

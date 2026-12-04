@@ -298,60 +298,24 @@ pub fn course(
     meadow.compute_normals();
     c.spawn((Mesh3d(meshes.add(meadow)), MeshMaterial3d(grass)));
 }
-fn centreline(t: Track) -> Vec<Vec3> {
-    (0..=geometry::STATIONS)
-        .step_by(4)
-        .map(|n| pos(t, n as f64 * LENGTH / geometry::STATIONS as f64, 0., 0.))
-        .collect()
-}
-#[derive(Component)]
-pub struct Fir;
+mod roadside;
 pub fn landscape(
     c: &mut Commands,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
     t: Track,
+    version: u32,
 ) {
-    let quad = meshes.add(Rectangle::default());
-    let firs = ["alpine/fir-0.png", "alpine/fir-1.png", "alpine/fir-2.png"].map(|file| {
-        mats.add(StandardMaterial {
-            base_color_texture: Some(assets.load(file)),
-            unlit: true,
-            alpha_mode: AlphaMode::Mask(0.40),
-            cull_mode: None,
-            ..default()
-        })
-    });
-    let centre = centreline(t);
+    roadside::trees(c, meshes, mats, assets, t);
+    if version >= 5 {
+        roadside::furniture(c, meshes, mats, assets, t);
+    }
     let mut rng = 2873_u32;
     let mut rand = || {
         rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
         (rng >> 8) as f32 / 16777216.
     };
-    for n in 0..550 {
-        let station = f64::from(rand()) * LENGTH;
-        let side = if n % 2 == 0 { 1. } else { -1. };
-        let base = pos(t, station, side * f64::from(13. + rand() * 105.), 0.);
-        if centre.iter().any(|p| base.distance_squared(*p) < 12. * 12.)
-            || base.distance_squared(pos(t, 20., -13., 0.)) < 20. * 20.
-        {
-            continue;
-        }
-
-        let h = 8. + rand() * 14.;
-        let width = [0.347, 0.401, 0.436][n % 3];
-        c.spawn((
-            Fir,
-            Mesh3d(quad.clone()),
-            MeshMaterial3d(firs[n % 3].clone()),
-            Transform::from_translation(base + Vec3::Y * (h * 0.49 - 0.15)).with_scale(Vec3::new(
-                h * width,
-                h,
-                1.,
-            )),
-        ));
-    }
     // Batch the verge into one mesh. Keep blades beyond the gravel runoff and pit apron.
     let mut blades = Vec::new();
     let mut colors = Vec::new();
@@ -408,7 +372,7 @@ pub fn landscape(
         bevy::light::NotShadowCaster,
     ));
     if t == Track::Circuit {
-        let station = 22.;
+        let station = drive_sim::scenery::BRIDGE_STATION;
         c.spawn((
             WorldAssetRoot(
                 assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/timing-bridge.glb")),
@@ -439,15 +403,4 @@ pub fn landscape(
         Transform::from_translation(Vec3::from_array(origin.map(|v| v as f32)))
             .with_rotation(Quat::from_rotation_y(yaw as f32)),
     ));
-}
-
-pub fn face_trees(
-    camera: Query<&Transform, (With<Camera3d>, Without<Fir>)>,
-    mut trees: Query<&mut Transform, With<Fir>>,
-) {
-    let Ok(cam) = camera.single() else { return };
-    for mut tr in &mut trees {
-        let d = cam.translation - tr.translation;
-        tr.rotation = Quat::from_rotation_y(d.x.atan2(d.z));
-    }
 }

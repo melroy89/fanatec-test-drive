@@ -88,10 +88,9 @@ impl Instruments {
         if let Some((car, inputs)) = &session.ghost {
             let mut reference = car.clone();
             let mut clock = LapClock::default();
-            let mut simulation = session
-                .ghost_simulation
-                .as_ref()
-                .map(|s| physics::Simulator::new(car.track, s.config));
+            let mut simulation = session.ghost_simulation.as_ref().map(|s| {
+                physics::Simulator::with_geometry(car.track, s.config, s.geometry_version())
+            });
             for input in inputs {
                 let before = reference.s;
                 if let Some(sim) = &mut simulation {
