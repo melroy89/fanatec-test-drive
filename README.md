@@ -26,16 +26,17 @@ On **Wheel**, check the pedal meters and invert any pedal that reads backwards. 
 
 ## Choose a course
 
-| Course | What to drive |
-| --- | --- |
-| Alpine (default) | A 458 m mixed-surface circuit with a slalom, cobbles, kerbs and two ice patches |
-| Classic | A 1.73 km road circuit with linked esses, a carousel and a dry racing line |
-| Club oval | Four sweeping turns joined by straights |
-| Handling | Left and right 32 m arcs followed by a 22 m radius hairpin |
-| Proving | A straight run with extended ice sections |
-| Original | The first-generation circuit for older ghosts |
+Press **G** to open the garage, **F2** to cycle through the courses in the order below, and **F6** to start driving.
 
-Select Alpine, Classic, Handling or Proving in the garage, or launch directly with `./fanatec-test-drive play --track classic`. Use `--track club-oval` or `--track original` for the older layouts.
+| Course | Layout | `--track` value |
+| --- | --- | --- |
+| Alpine (default) | 458 m of mixed surfaces with a slalom, cobbles, kerbs and two ice patches | `circuit` |
+| Handling | Left and right 32 m arcs followed by a 22 m radius hairpin | `handling` |
+| Proving | Straight test lane with extended ice sections | `proving` |
+| Classic | 1.73 km road circuit with linked esses, a carousel and a dry racing line | `classic` |
+| Club Oval | Four sweeping turns joined by straights | `club-oval` |
+
+To start on Club Oval directly, run `./fanatec-test-drive play --track club-oval`.
 
 ## Record a lap and race your ghost
 
@@ -45,6 +46,8 @@ Select Alpine, Classic, Handling or Proving in the garage, or launch directly wi
 ```
 
 Finish a full lap for a time comparison. Use the same course for the ghost run. To watch the bundled lap, run `./fanatec-test-drive replay reference-lap.ftd`.
+
+Recordings and ghosts from the retired Original course require an older build.
 
 ## Driving controls
 

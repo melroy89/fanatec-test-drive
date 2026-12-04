@@ -369,7 +369,8 @@ impl Settings {
             Track::Circuit => Track::Handling,
             Track::Handling => Track::Proving,
             Track::Proving => Track::Classic,
-            Track::ClubOval | Track::Classic | Track::Original => Track::Circuit,
+            Track::Classic => Track::ClubOval,
+            Track::ClubOval => Track::Circuit,
         };
     }
     pub fn mode(&mut self) {
@@ -422,7 +423,6 @@ impl Settings {
                 Track::Proving => "Proving straight",
                 Track::Classic => "Classic circuit",
                 Track::ClubOval => "Club oval",
-                Track::Original => "Original circuit",
             }
             .into(),
             KeyCode::F3 => self.controller_label.clone(),

@@ -13,9 +13,6 @@ pub enum Track {
     #[default]
     #[serde(rename = "AlpineCircuit")]
     Circuit,
-    // Preserve the serialized track and state hashes used by first-generation recordings.
-    #[serde(rename = "Circuit")]
-    Original,
     Proving,
     Handling,
     #[serde(rename = "Classic")]
@@ -231,7 +228,7 @@ pub fn point(t: Track, s: f64) -> [f64; 2] {
             [-29., -142.],
             [0., -77.],
         ]
-    } else if t == Track::Circuit {
+    } else {
         &[
             [0., 0.],
             [2., 46.],
@@ -244,19 +241,6 @@ pub fn point(t: Track, s: f64) -> [f64; 2] {
             [81., -61.],
             [43., -70.],
             [12., -52.],
-        ]
-    } else {
-        &[
-            [0., 0.],
-            [0., 60.],
-            [25., 90.],
-            [55., 82.],
-            [64., 50.],
-            [86., 30.],
-            [70., -24.],
-            [29., -48.],
-            [0., -60.],
-            [0., -28.],
         ]
     };
     let f = s.rem_euclid(LENGTH) * knots.len() as f64 / LENGTH;
