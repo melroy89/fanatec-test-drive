@@ -26,7 +26,7 @@ pub(super) fn volume() -> u8 {
     preference()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|s| s.trim().parse::<u8>().ok())
-        .unwrap_or(100)
+        .unwrap_or(90)
         .min(100)
 }
 pub(super) fn save_volume(value: u8) -> anyhow::Result<()> {

@@ -16,7 +16,7 @@ A connected Fanatec wheel starts with force feedback at 75% game gain if support
 
 Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
-In **Garage → Drive**, **Engine volume** shows the current percentage. Click the row to adjust it. The game saves one volume setting for both keyboard and wheel.
+In **Garage → Drive**, **Engine volume** shows the current percentage (default 90%). Click the row to adjust it. The game saves one volume setting for both keyboard and wheel.
 
 ## Drive with a Fanatec wheel
 
