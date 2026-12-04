@@ -129,7 +129,7 @@ Close other force-feedback applications. For a low-gain test run with this calib
   --backend evdev --device "$wheel" --arm-hardware --gain 5 --record lap.ftd
 ```
 
-Driving uses feedback revision 5 and a damper by default. Use `--rack-only` to isolate steering rack forces, `--ffb-revision 2` for the older response, or `--condition-mode friction` or `inertia` to change the resistance effect. For cobble comparisons, `--periodic-texture` requests a dedicated sine effect. The optional `--gentler-throttle` maps half pedal to 40% throttle. [Steering feedback measurements](qualification/physics/ffb-v3.md)
+Driving uses feedback revision 8 and a damper by default. Gear changes produce a short pulse when the clutch takes load. Adjust **Shift feel** in Garage → Response or use `--shift-feel 0–100` (0 disables it). Use `--rack-only` to isolate steering rack forces, `--ffb-revision 2` for the older response, or `--condition-mode friction` or `inertia` to change the resistance effect. For cobble comparisons, `--periodic-texture` requests a dedicated sine effect. The optional `--gentler-throttle` maps half pedal to 40% throttle. [Steering feedback measurements](qualification/physics/ffb-v3.md)
 
 ## Record and compare
 

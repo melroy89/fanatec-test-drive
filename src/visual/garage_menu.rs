@@ -430,6 +430,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
             (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
             (Page::Wheel, KeyCode::Enter, "Capture position"),
+            (Page::Response, KeyCode::KeyX, "Shift feel"),
             (Page::Response, KeyCode::BracketLeft, "Reduce force gain"),
             (Page::Response, KeyCode::BracketRight, "Increase force gain"),
             (Page::Response, KeyCode::KeyF, "Solo effect"),
@@ -496,7 +497,9 @@ fn available(key: KeyCode, s: &Session, v: &View) -> bool {
         KeyCode::F6 | KeyCode::F2 | KeyCode::F3 | KeyCode::F4 | KeyCode::F5 => !binding(v),
         KeyCode::KeyT => true,
         KeyCode::KeyU => s.opts.device.is_some() || s.opts.wheel.is_some(),
-        KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::KeyF => s.replay.is_none(),
+        KeyCode::KeyX | KeyCode::BracketLeft | KeyCode::BracketRight | KeyCode::KeyF => {
+            s.replay.is_none()
+        }
         _ => true,
     }
 }
@@ -874,6 +877,7 @@ pub(super) fn labels(
                 KeyCode::KeyK => "K".into(),
                 KeyCode::KeyP => "P".into(),
                 KeyCode::Enter => "Enter".into(),
+                KeyCode::KeyX => format!("{}%", s.opts.shift_feel),
                 KeyCode::BracketLeft => "-10%".into(),
                 KeyCode::BracketRight => "+10%".into(),
                 KeyCode::KeyF => s

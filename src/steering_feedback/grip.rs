@@ -56,7 +56,53 @@ impl Axle {
     }
 }
 #[derive(Default, Debug, Serialize)]
+struct ShiftPulse {
+    minimum: f64,
+    maximum: f64,
+    previous_gear: Option<i8>,
+    previous_load: f64,
+    pending_peak: Option<f64>,
+    peak: f64,
+    samples_left: u8,
+    requested: f64,
+    delivered: f64,
+}
+impl ShiftPulse {
+    fn sample(&mut self, gear: i8, delay: f64, torque: f64, strength: u8, room: f64) -> f64 {
+        if self
+            .previous_gear
+            .replace(gear)
+            .is_some_and(|old| old != gear)
+        {
+            self.pending_peak = (gear != 0).then_some(
+                self.minimum + (self.maximum - self.minimum) * (self.previous_load / 270.).min(1.),
+            );
+            self.samples_left = 0;
+        }
+        self.previous_load = torque.abs();
+        if delay <= 0. && self.previous_load > 1. {
+            if let Some(peak) = self.pending_peak.take() {
+                self.peak = peak;
+                self.samples_left = 12;
+            }
+        }
+        self.requested = 0.;
+        if self.samples_left > 0 {
+            let phase = (12.5 - f64::from(self.samples_left)) / 12.;
+            // Peak of the windowed sine at these twelve sample midpoints.
+            self.requested = self.peak * f64::from(strength) / 100.
+                * (TAU * phase).sin()
+                * (TAU * phase / 2.).sin().powi(2)
+                / 0.6079629131445341;
+            self.samples_left -= 1;
+        }
+        self.delivered = self.requested.clamp(-room, room);
+        self.delivered
+    }
+}
+#[derive(Default, Debug, Serialize)]
 pub struct Grip {
+    shift: ShiftPulse,
     previous_slip: f64,
     releasing: bool,
     rotation: f64,
@@ -297,6 +343,22 @@ impl Mixer {
         if !g.rack_only {
             self.texture += road * road_scale;
             self.cobble_amplitude = cobble * road_scale;
+        }
+        if self.revision >= 6 && !g.rack_only {
+            let dynamics = car.dynamics.as_ref().unwrap();
+            let room = (remaining - slip * (req[4] + req[5]) - req[6] * road_scale).max(0.);
+            (g.shift.minimum, g.shift.maximum) = match self.revision {
+                6 => (0.02, 0.08),
+                7 => (0.065, 0.08),
+                _ => (0.14, 0.22),
+            };
+            self.texture += g.shift.sample(
+                dynamics.gear,
+                dynamics.shift_seconds,
+                dynamics.clutch_torque,
+                self.shift_strength,
+                room,
+            );
         }
         g.separate = dir + self.texture;
         self.steering_limited = k < 1.;

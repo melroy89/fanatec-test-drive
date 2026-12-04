@@ -173,8 +173,10 @@ struct Options {
     gain: u8,
     #[arg(long,value_parser=clap::value_parser!(u8).range(1..=11))]
     solo: Option<u8>,
-    #[arg(long, default_value_t=5, value_parser=clap::value_parser!(u8).range(1..=5))]
+    #[arg(long, default_value_t=steering_feedback::REVISION, value_parser=clap::value_parser!(u8).range(1..=8))]
     ffb_revision: u8,
+    #[arg(long, default_value_t=100, value_parser=clap::value_parser!(u8).range(0..=100))]
+    shift_feel: u8,
     #[arg(long)]
     rack_only: bool,
     #[arg(long, help = "Use revision 2 steering weight with revision 3 cues")]
@@ -230,6 +232,8 @@ struct Options {
 }
 #[derive(Clone, Serialize, Deserialize)]
 struct Tape {
+    #[serde(default)]
+    shift_feel_changes: std::collections::BTreeMap<u64, u8>,
     #[serde(default)]
     rack_only: bool,
     #[serde(default)]
@@ -447,6 +451,9 @@ fn load(p: &Path) -> Result<Tape> {
             && t.hz == HZ
             && !t.inputs.is_empty()
             && t.gain <= 100
+            && t.shift_feel_changes
+                .iter()
+                .all(|(tick, v)| *tick < t.inputs.len() as u64 && *v <= 100)
             && t.damping_changes
                 .iter()
                 .all(|(tick, values)| *tick < t.inputs.len() as u64
@@ -715,6 +722,7 @@ impl Session {
             && replay.as_ref().is_none_or(|t| t.ffb_revision.is_some());
         let revision = opts.ffb_revision;
         let revision2_rack = opts.revision2_rack;
+        let shift_feel = opts.shift_feel;
         let rack_only = opts.rack_only;
         let condition_mode = opts.condition_mode;
         let periodic_texture = opts.periodic_texture;
@@ -745,6 +753,10 @@ impl Session {
             handbrake_inverted: false,
             clutch_inverted,
             tape: Tape {
+                shift_feel_changes: replay.as_ref().map_or_else(
+                    || [(0, shift_feel)].into(),
+                    |t| t.shift_feel_changes.clone(),
+                ),
                 rack_only,
                 revision2_rack,
                 condition_mode,
@@ -1060,6 +1072,9 @@ impl Session {
             return Ok(());
         }
         let tick = self.car.tick;
+        if let Some(v) = self.tape.shift_feel_changes.get(&tick) {
+            self.opts.shift_feel = *v;
+        }
         if let Some(v) = self.tape.damping_changes.get(&tick) {
             self.damping = *v;
         }
@@ -1169,6 +1184,7 @@ impl Session {
                     self.opts.rack_only,
                 );
             }
+            self.mixer.shift_strength = self.opts.shift_feel;
             self.mixer.sample(
                 &self.car,
                 self.simulation.as_ref().unwrap().parameters.trail,
@@ -1466,6 +1482,9 @@ impl Session {
         }
         if let Some(p) = &self.opts.record {
             let samples = self.tape.inputs.len() as u64;
+            self.tape
+                .shift_feel_changes
+                .retain(|tick, _| *tick < samples);
             self.tape.changes.retain(|tick, _| *tick < samples);
             self.tape.damping_changes.retain(|tick, _| *tick < samples);
             fs::write(p, serde_json::to_vec(&self.tape)?)?

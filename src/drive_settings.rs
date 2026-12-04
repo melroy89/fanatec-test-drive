@@ -445,6 +445,7 @@ impl Settings {
             "--profile",
             &self.slot.to_string(),
         ]);
+        cmd.arg("--shift-feel").arg(s.opts.shift_feel.to_string());
         cmd.arg("--ffb-revision")
             .arg(s.opts.ffb_revision.to_string());
         cmd.arg("--condition-mode").arg(

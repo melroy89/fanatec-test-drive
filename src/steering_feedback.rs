@@ -5,7 +5,7 @@ use serde::Serialize;
 use std::f64::consts::TAU;
 
 mod grip;
-pub const REVISION: u8 = 5;
+pub const REVISION: u8 = 8;
 const STEERING_RATIO: f64 = 16.;
 const ASSIST: f64 = 0.25;
 const REFERENCE_NM: f64 = 8.;
@@ -22,6 +22,7 @@ pub fn settings(revision: u8, revision2_rack: bool) -> serde_json::Value {
 #[derive(Default, Debug, Serialize)]
 pub struct Mixer {
     pub revision: u8,
+    pub shift_strength: u8,
     pub revision2_rack: bool,
     pub v3: grip::Grip,
     previous_load: [Option<f64>; 2],

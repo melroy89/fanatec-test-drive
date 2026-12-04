@@ -751,6 +751,16 @@ fn controls(
     }
     if s.replay.is_none() {
         let mut changed = false;
+        if v.garage && pressed(KeyCode::KeyX) {
+            s.opts.shift_feel = if s.opts.shift_feel >= 100 {
+                0
+            } else {
+                (s.opts.shift_feel + 25).min(100)
+            };
+            let tick = s.car.tick;
+            let strength = s.opts.shift_feel;
+            s.tape.shift_feel_changes.insert(tick, strength);
+        }
         if pressed(KeyCode::BracketLeft) {
             s.opts.gain = s.opts.gain.saturating_sub(10);
             changed = true
@@ -875,6 +885,8 @@ fn controls(
             s.tape.inputs.clear();
             s.tape.mixer_resets.clear();
             s.tape.changes.clear();
+            let strength = s.opts.shift_feel;
+            s.tape.shift_feel_changes = [(0, strength)].into();
             s.tape.damping_changes.clear();
             let damping = s.damping;
             s.tape.damping_changes.insert(0, damping);

@@ -502,3 +502,31 @@ mod vehicle_tests {
         }
     }
 }
+
+#[test]
+fn shift_pulse_waits_for_takeup_and_respects_headroom() {
+    fn shift(from: i8, to: i8, load: f64, strength: u8, room: f64) -> Vec<f64> {
+        let mut pulse = super::ShiftPulse {
+            minimum: 0.14,
+            maximum: 0.22,
+            ..Default::default()
+        };
+        assert_eq!(pulse.sample(from, 0., load, strength, room), 0.);
+        assert_eq!(pulse.sample(to, 0.18, 0., strength, room), 0.);
+        assert_eq!(pulse.sample(to, 0., 0., strength, room), 0.);
+        (0..24)
+            .map(|_| pulse.sample(to, 0., 300., strength, room))
+            .collect()
+    }
+    let hard = shift(3, 2, 270., 100, 1.);
+    assert!(hard[..12].iter().all(|v| v.abs() > 0.));
+    assert!(hard[12..].iter().all(|v| *v == 0.));
+    assert!(hard.iter().sum::<f64>().abs() < 1e-12);
+    let peak = |xs: Vec<f64>| xs.into_iter().map(f64::abs).fold(0., f64::max);
+    assert!((peak(hard) - 0.22).abs() < 1e-12);
+    assert!((peak(shift(2, 3, 0., 100, 1.)) - 0.14).abs() < 1e-12);
+    assert_eq!(peak(shift(2, 3, 270., 100, 0.01)), 0.01);
+    for (from, to, strength) in [(2, 2, 100), (1, 0, 100), (2, 3, 0)] {
+        assert_eq!(peak(shift(from, to, 270., strength, 1.)), 0.);
+    }
+}
