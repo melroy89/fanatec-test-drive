@@ -107,7 +107,7 @@ The three wheel profiles start with these Linux ABS axis assignments. Confirm th
 | Profile | Throttle | Brake | Clutch |
 | --- | --- | --- | --- |
 | 1 · CSL DD, two pedals | 2 | 5 | Unassigned |
-| 2 | 1 | 5 | 2 |
+| 2 · Three pedals | 1 | 5 | 2 |
 | 3 · ClubSport DD+ GT3 with V3 pedals connected to the base | 2 | 5 | 1 |
 
 Supported rev LEDs and gear displays default to on. Toggle each under **Drive**. **Response** saves damping, steering and pedal settings per profile. On **Base**, **Apply to wheelbase** disarms feedback, writes the pending driver setting and checks its readback.
