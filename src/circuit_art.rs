@@ -89,7 +89,8 @@ fn repeat(assets: &AssetServer, name: &'static str, linear: bool) -> Handle<Imag
             s.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
                 address_mode_u: ImageAddressMode::Repeat,
                 address_mode_v: ImageAddressMode::Repeat,
-                ..default()
+                anisotropy_clamp: 8,
+                ..ImageSamplerDescriptor::linear()
             });
         })
         .load(name)
@@ -113,19 +114,19 @@ pub fn course(
         ..default()
     };
     let asphalt = mats.add(road(
-        "asphalt_04.png",
-        "asphalt_04_nor_gl.png",
-        "asphalt_04_arm.png",
+        "asphalt_04.ktx2",
+        "asphalt_04_nor_gl.ktx2",
+        "asphalt_04_arm.ktx2",
         Color::srgb(0.36, 0.39, 0.42),
     ));
     let stone = mats.add(road(
-        "cobblestone_01.png",
-        "cobblestone_01_nor_gl.png",
-        "cobblestone_01_arm.png",
+        "cobblestone_01.ktx2",
+        "cobblestone_01_nor_gl.ktx2",
+        "cobblestone_01_arm.ktx2",
         Color::srgb(0.78, 0.77, 0.74),
     ));
     let ice = mats.add(StandardMaterial {
-        base_color_texture: Some(repeat(assets, "asphalt_04.png", false)),
+        base_color_texture: Some(repeat(assets, "asphalt_04.ktx2", false)),
         base_color: Color::srgb(0.49, 0.58, 0.63),
         perceptual_roughness: 0.14,
         metallic: 0.12,
@@ -134,7 +135,7 @@ pub fn course(
     let white = mats.add(Color::srgb(0.85, 0.84, 0.79));
     let red = mats.add(Color::srgb(0.65, 0.10, 0.06));
     let gravel = mats.add(StandardMaterial {
-        base_color_texture: Some(repeat(assets, "asphalt_04.png", false)),
+        base_color_texture: Some(repeat(assets, "asphalt_04.ktx2", false)),
         base_color: Color::srgb(0.63, 0.57, 0.47),
         reflectance: 0.14,
         perceptual_roughness: 1.,
@@ -257,7 +258,7 @@ pub fn course(
         true,
     );
     let grass = mats.add(StandardMaterial {
-        base_color_texture: Some(repeat(assets, "alpine/meadow.png", false)),
+        base_color_texture: Some(repeat(assets, "alpine/meadow.ktx2", false)),
         base_color: Color::srgb(0.70, 0.92, 0.57),
         reflectance: 0.11,
         perceptual_roughness: 1.,
@@ -406,9 +407,20 @@ pub fn landscape(
         })),
         bevy::light::NotShadowCaster,
     ));
+    if t == Track::Circuit {
+        let station = 22.;
+        c.spawn((
+            WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/timing-bridge.glb")),
+            ),
+            Transform::from_translation(pos(t, station, 0., 0.)).with_rotation(
+                Quat::from_rotation_y(-drive_sim::direction(t, station) as f32),
+            ),
+        ));
+    }
     let at = 20.;
     let apron = mats.add(StandardMaterial {
-        base_color_texture: Some(repeat(assets, "asphalt_04.png", false)),
+        base_color_texture: Some(repeat(assets, "asphalt_04.ktx2", false)),
         uv_transform: bevy::math::Affine2::from_scale(Vec2::new(3., 7.)),
         base_color: Color::srgb(0.64, 0.65, 0.62),
         reflectance: 0.16,

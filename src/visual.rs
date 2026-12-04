@@ -1,4 +1,5 @@
 pub(crate) mod garage_menu;
+mod race_hud;
 use super::instruments::Instruments;
 use super::*;
 use bevy::prelude::*;
@@ -13,8 +14,6 @@ struct WorldObject(usize, bool);
 struct Hud;
 #[derive(Component)]
 struct Speed;
-#[derive(Resource)]
-struct Panorama(Handle<Image>);
 #[derive(Component)]
 struct Bar(usize);
 #[derive(Resource, Default)]
@@ -94,6 +93,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
             Startup,
             (
                 setup,
+                race_hud::setup,
                 instruments::setup,
                 instruments::setup_map,
                 garage_menu::setup,
@@ -106,6 +106,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::interact,
                 controls,
                 draw,
+                race_hud::update,
                 garage_menu::layout,
                 garage_menu::labels,
                 garage_menu::meters,
@@ -119,7 +120,6 @@ pub fn run(s: Session) -> anyhow::Result<()> {
         .add_systems(
             Update,
             (
-                light_sky,
                 tag_wheels,
                 animate_wheels,
                 draw_objects,
@@ -295,9 +295,19 @@ fn setup(
         },
         Transform::from_xyz(55., 44., 80.).looking_at(Vec3::ZERO, Vec3::Y),
     ));
-    c.insert_resource(Panorama(assets.load("alpine/sky.png")));
+    let sky = assets.load("alpine/sky.ktx2");
     c.spawn((
         Camera3d::default(),
+        bevy::light::Skybox {
+            image: Some(sky.clone()),
+            brightness: 1250.,
+            ..default()
+        },
+        GeneratedEnvironmentMapLight {
+            environment_map: sky,
+            intensity: 900.,
+            ..default()
+        },
         DistanceFog {
             color: Color::srgba(0.66, 0.73, 0.75, 0.46),
             falloff: FogFalloff::Linear {
@@ -308,77 +318,6 @@ fn setup(
         },
         Transform::default(),
     ));
-    let font: Handle<Font> = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
-    c.spawn((
-        Speed,
-        Text::new(""),
-        TextFont {
-            font: font.clone().into(),
-            font_size: FontSize::Px(42.),
-            ..default()
-        },
-        TextColor(garage_menu::ACCENT),
-        BackgroundColor(garage_menu::PANEL),
-        Node {
-            position_type: PositionType::Absolute,
-            right: px(28),
-            bottom: px(26),
-            padding: UiRect::axes(px(18), px(6)),
-            ..default()
-        },
-    ));
-
-    c.spawn((
-        Hud,
-        Text::new(""),
-        TextFont {
-            font: font.into(),
-            font_size: FontSize::Px(21.),
-            ..default()
-        },
-        TextColor(Color::WHITE),
-        BackgroundColor(garage_menu::PANEL),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(18),
-            top: px(18),
-            padding: UiRect::all(px(12)),
-            ..default()
-        },
-    ));
-}
-fn light_sky(
-    mut c: Commands,
-    panorama: Option<Res<Panorama>>,
-    mut images: ResMut<Assets<Image>>,
-    camera: Query<Entity, With<Camera3d>>,
-) {
-    use bevy::render::render_resource::{TextureViewDescriptor, TextureViewDimension};
-    let Some(panorama) = panorama else { return };
-    let Some(mut image) = images.get_mut(&panorama.0) else {
-        return;
-    };
-    let Ok(entity) = camera.single() else { return };
-    image
-        .reinterpret_stacked_2d_as_array(6)
-        .expect("six square panorama faces");
-    image.texture_view_descriptor = Some(TextureViewDescriptor {
-        dimension: Some(TextureViewDimension::Cube),
-        ..default()
-    });
-    c.entity(entity).insert((
-        bevy::light::Skybox {
-            image: Some(panorama.0.clone()),
-            brightness: 1250.,
-            ..default()
-        },
-        GeneratedEnvironmentMapLight {
-            environment_map: panorama.0.clone(),
-            intensity: 900.,
-            ..default()
-        },
-    ));
-    c.remove_resource::<Panorama>();
 }
 #[derive(Component)]
 struct WheelAnimation {
@@ -1024,15 +963,15 @@ fn draw(
     time: Res<Time<Fixed>>,
     s: NonSend<Session>,
     mut v: ResMut<View>,
-    instruments: Res<Instruments>,
-    mut actors: Query<(
-        &mut Transform,
-        Option<&Vehicle>,
-        Option<&Ghost>,
-        Option<&Camera3d>,
-    )>,
-    mut hud: Query<&mut Text, With<Hud>>,
-    mut speed: Query<&mut Text, (With<Speed>, Without<Hud>)>,
+    mut actors: Query<
+        (
+            &mut Transform,
+            Option<&Vehicle>,
+            Option<&Ghost>,
+            Option<&Camera3d>,
+        ),
+        Or<(With<Vehicle>, With<Ghost>, With<Camera3d>)>,
+    >,
 ) {
     if s.opts.out.is_some() && stats.0.len() < 500000 {
         stats.0.push(frames.delta_secs() * 1000.)
@@ -1094,101 +1033,18 @@ fn draw(
                 *tr = frozen;
                 continue;
             }
+            // Keep the chase horizon level over kerbs while the chassis follows the suspension.
+            let f = if v.camera_mode == 0 {
+                Vec3::new(f.x, 0., f.z).normalize_or(Vec3::Z)
+            } else {
+                f
+            };
             let eye = if v.camera_mode == 1 {
                 p + f * 0.53 + Vec3::Y * 1.25
             } else {
-                p - f * 6.8 + Vec3::Y * 2.45
+                p - f * 7.3 + Vec3::Y * 2.10
             };
-            *tr = Transform::from_translation(eye).looking_at(p + f * 15. + Vec3::Y * 0.9, Vec3::Y)
-        }
-    }
-    if let Ok(mut display) = speed.single_mut() {
-        display.0 = format!("{:03.0}  km/h    /    G{}", car.speed_kmh(), car.gear);
-    }
-    if let Ok(mut h) = hud.single_mut() {
-        if player_finished_lane(&s) {
-            h.0 = format!(
-                "FINISH    /    {:.2} s\n{:.0} m    •    Enter or Esc to close",
-                car.tick as f64 * DT,
-                car.metres
-            );
-            return;
-        }
-        if v.garage {
-            return;
-        }
-        h.0 = format!(
-            "LAP {:02}    /    {:05.2} s     •     {}\n{}    /    {}",
-            car.s.div_euclid(LENGTH) as u64 + 1,
-            instruments.elapsed(car),
-            match (car.track, section(car.s)) {
-                (Track::Circuit, 6)
-                    if car.contacts.contains(&Surface::Ice)
-                        && (car.contacts[0] != car.contacts[1]
-                            || car.contacts[2] != car.contacts[3]) =>
-                    "Split grip  /  ice contact",
-                (Track::Circuit, 5 | 6) if car.contacts.contains(&Surface::Ice) => "Ice contact",
-                (Track::Circuit, 5) if car.s.rem_euclid(LENGTH) < 319. => "Ice ahead",
-                (Track::Circuit, 6) if car.s.rem_euclid(LENGTH) < 381. => "Split grip ahead",
-                (Track::Circuit, 5 | 6) => "Dry asphalt",
-                _ => car.track.segment(car.s),
-            },
-            if s.armed {
-                "Wheel output ON    F1 to disable"
-            } else {
-                if s.opts.backend == Backend::Trace {
-                    "Wheel output OFF"
-                } else {
-                    "Wheel output OFF    F1 to enable"
-                }
-            },
-            if s.replay.is_some() {
-                "Replay"
-            } else if s.pilot {
-                "Autopilot"
-            } else {
-                "Driving    R  Recover    G  Garage"
-            }
-        );
-        h.0 += &format!("\nNext   {}    ", car.track.next_segment(car.s));
-        if let Some(delta) = instruments.delta(car) {
-            h.0 += &format!("Delta {delta:+.2} s    ");
-        }
-        if let Some(&end) = s.sectors.last() {
-            let prev = s.sectors.iter().rev().nth(1).copied().unwrap_or(0);
-            h.0 += &format!("Last sector {:.2} s", (end - prev) as f64 * DT);
-        }
-        if let Some(best) = s
-            .laps
-            .iter()
-            .zip(std::iter::once(&0).chain(s.laps.iter()))
-            .map(|(a, b)| a - b)
-            .min()
-        {
-            h.0 += &format!("   Best {:.2} s", best as f64 * DT);
-        }
-        if let Some((g, _)) = &s.ghost {
-            h.0 += &format!("   Ghost {:+.1} m", car.metres - g.metres);
-        }
-        if v.engineering {
-            h.0 += &format!(
-                "\nSteering {:+.2}   Throttle {:.0}%   Brake {:.0}%   Yaw {:.2} rad/s\nTyres {:?}\nSlip {:.2?}   Effect {}   Gain {}%   Accepted {}",
-                s.input.steer,
-                s.input.gas * 100.,
-                s.input.brake * 100.,
-                car.rate,
-                car.contacts,
-                car.slip,
-                s.prev.kind,
-                s.prev.gain,
-                s.calls + s.worker.as_ref().map_or(0, |w| w.stats().uploads)
-            );
-            h.0 += &format!(
-                "\nBackend {:?}    Alignment clipped: {} ticks\n{}",
-                s.opts.backend,
-                instruments.limited,
-                instruments.caption()
-            )
+            *tr = Transform::from_translation(eye).looking_at(p + f * 16. + Vec3::Y * 0.65, Vec3::Y)
         }
     }
 }

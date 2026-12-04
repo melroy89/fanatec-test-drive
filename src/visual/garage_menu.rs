@@ -49,9 +49,9 @@ pub(super) struct Menu {
     pub(super) page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
-pub(crate) const ACCENT: Color = Color::srgb(0.49, 0.70, 1.0);
-pub(crate) const PANEL: Color = Color::srgba(0.035, 0.059, 0.10, 0.96);
-const TILE: Color = Color::srgb(0.085, 0.123, 0.18);
+pub(crate) const ACCENT: Color = Color::srgb(1.0, 0.73, 0.20);
+pub(crate) const PANEL: Color = Color::srgba(0.045, 0.053, 0.060, 0.94);
+const TILE: Color = Color::srgba(0.13, 0.145, 0.15, 0.42);
 const PALE: Color = Color::srgb(0.68, 0.73, 0.74);
 const INK: Color = Color::srgb(0.07, 0.08, 0.08);
 fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
@@ -144,7 +144,7 @@ fn row(
         .spawn((
             Row(page, action),
             Node {
-                min_height: px(if tab { 54. } else { 45. }),
+                min_height: px(if tab { 42. } else { 40. }),
                 padding: UiRect::axes(px(14), px(6)),
                 align_items: AlignItems::Center,
                 justify_content: if tab {
@@ -161,7 +161,7 @@ fn row(
             c.spawn(text(
                 font,
                 label,
-                if tab { 24. } else { 20. },
+                if tab { 20. } else { 19. },
                 if primary { INK } else { Color::WHITE },
             ));
             if let Action::Key(key) = action
@@ -202,8 +202,6 @@ fn row(
 const GARAGE_MARGIN: f32 = 28.;
 const GARAGE_FRAME_HEIGHT: f32 = 1044.;
 const PANEL_WIDTH: f32 = 760.;
-const GUIDE_WIDTH: f32 = 270.;
-const GUIDE_GAP: f32 = 16.;
 
 pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
     let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
@@ -214,36 +212,19 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             position_type: PositionType::Absolute,
             left: px(GARAGE_MARGIN),
             top: px(GARAGE_MARGIN),
-            min_height: px(GARAGE_FRAME_HEIGHT),
+            border: UiRect::top(px(3)),
             width: px(PANEL_WIDTH),
             max_width: percent(94),
-            padding: UiRect::all(px(26)),
-            row_gap: px(8),
+            padding: UiRect::all(px(22)),
+            row_gap: px(4),
             flex_direction: FlexDirection::Column,
             display: Display::None,
             ..default()
         },
+        BorderColor::all(ACCENT),
         BackgroundColor(PANEL),
     ))
     .with_children(|c| {
-        c.spawn((
-            Help,
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(PANEL_WIDTH + GUIDE_GAP),
-                top: px(0),
-                width: px(GUIDE_WIDTH),
-                padding: UiRect::all(px(20)),
-                flex_direction: FlexDirection::Column,
-                row_gap: px(12),
-                ..default()
-            },
-            BackgroundColor(PANEL),
-        ))
-        .with_children(|rail| {
-            rail.spawn(text(&font, "CONTROL GUIDE", 16., ACCENT));
-            rail.spawn((GuideText, text(&font, "", 20., Color::WHITE)));
-        });
         c.spawn((Node {
             align_items: AlignItems::Center,
             justify_content: JustifyContent::SpaceBetween,
@@ -465,6 +446,19 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             Action::Key(KeyCode::F6),
             "Start drive",
         );
+        c.spawn((
+            Help,
+            Node {
+                margin: UiRect::top(px(10)),
+                border: UiRect::left(px(2)),
+                padding: UiRect::axes(px(12), px(3)),
+                ..default()
+            },
+            BorderColor::all(ACCENT),
+        ))
+        .with_children(|rail| {
+            rail.spawn((GuideText, text(&font, "", 17., PALE)));
+        });
     });
 }
 #[derive(Component)]
@@ -567,14 +561,14 @@ pub(super) fn interact(
             || matches!(row.1,Action::Key(key) if page==Page::Response && Some(key)==menu.selected);
         bg.0 = if matches!(row.1, Action::Key(KeyCode::F6 | KeyCode::KeyK)) {
             if hover {
-                Color::srgb(0.70, 0.82, 1.)
+                Color::srgb(1., 0.85, 0.49)
             } else {
                 ACCENT
             }
         } else if active {
-            Color::srgb(0.15, 0.27, 0.43)
+            Color::srgb(0.31, 0.24, 0.12)
         } else if hover {
-            Color::srgb(0.14, 0.18, 0.24)
+            Color::srgb(0.19, 0.20, 0.21)
         } else if enabled {
             TILE
         } else {
@@ -728,10 +722,10 @@ pub(super) fn layout(
 ) {
     scale.0 = if v.garage {
         (w.height() / (GARAGE_FRAME_HEIGHT + 2. * GARAGE_MARGIN))
-            .min(w.width() / (2. * GARAGE_MARGIN + PANEL_WIDTH + GUIDE_GAP + GUIDE_WIDTH))
+            .min(w.width() / (2. * GARAGE_MARGIN + PANEL_WIDTH))
             .clamp(0.42, 1.3)
     } else {
-        1.
+        (w.height() / 900.).min(w.width() / 1280.).clamp(0.55, 1.15)
     };
     for (mut node, p, row, pair, h, speed) in &mut nodes {
         let show = if p.is_some() {
@@ -1185,12 +1179,12 @@ pub(super) fn guide(
         return;
     }
     let body=match menu.page{
-        Page::Response=>{let (_,name,help)=RESPONSE.iter().find(|r|Some(r.0)==menu.selected).unwrap_or(&RESPONSE[0]);format!("{name}\n\n{help}\n\nClick a range to set its value. Use up/down to select and left/right to adjust.")},
-        Page::Drive=>"Drive setup\n\nStart drive begins a new session with the settings shown here. Return to drive resumes your current session.".into(),
-        Page::Wheel=>"Input check\n\nTurn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
-        Page::Signals=>"Hardware inputs\n\nEach channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
-        Page::Base=>"Physical wheelbase\n\nChanges take effect on the base when you apply them. The game then reads the value back from the driver.".into(),
-        Page::Data=>"Session recording\n\nChoose which signals to log. USB recording requires a readable monitor for the selected wheel.".into()
+        Page::Response=>{let (_,name,help)=RESPONSE.iter().find(|r|Some(r.0)==menu.selected).unwrap_or(&RESPONSE[0]);format!("{name}  ·  {help}\nClick a range to set its value. Use up/down to select and left/right to adjust.")},
+        Page::Drive=>"Start drive begins a new session with the settings shown here. Return to drive resumes your current session.".into(),
+        Page::Wheel=>"Turn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
+        Page::Signals=>"Each channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
+        Page::Base=>"Changes take effect on the base when you apply them. The game then reads the value back from the driver.".into(),
+        Page::Data=>"Choose which signals to log. USB recording requires a readable monitor for the selected wheel.".into()
     };
     if caption.0 != body {
         caption.0 = body;
