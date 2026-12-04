@@ -1,8 +1,8 @@
 # Fanatec Test Drive
 
-A native Linux time trial and force-feedback test bench. Drive a mixed-surface circuit, record your inputs and replay the same lap against another driver build. The graphical game and headless runner share a 120 Hz simulation.
+Drive a Linux time trial with a Fanatec wheel or a keyboard. Record a lap, race your ghost, or try a different circuit from the garage.
 
-![Alpine circuit at the starting grid](docs/alpine-circuit.jpg)
+![Approaching the first Alpine sweeper with the FPS and frame-time graphs open](docs/alpine-circuit.jpg)
 
 ## Start driving
 
@@ -12,25 +12,106 @@ From the extracted Linux package, run:
 ./fanatec-test-drive play
 ```
 
-Manual driving selects a connected Fanatec wheel and enables force feedback at 75% game gain when the wheel supports it. With no wheel connected, it starts on the keyboard. Use `play --keyboard` to choose the keyboard explicitly, or `play --wheel <event-path>` to choose a particular wheel. For wheel input alone, use `play --backend trace` or select the input-only wheel in the garage.
+A connected Fanatec wheel starts with force feedback at 75% game gain if supported. On the keyboard, use **↑ / ↓** for throttle and brake and **← / →** to steer. Gears shift automatically until you use a bound paddle.
 
-With force feedback enabled, losing window focus pauses an active drive and its feedback. Refocusing the game resumes both.
-
-Press **G** for the garage, or launch directly into it with `play --garage`. Use **Drive** for session setup, **Wheel** for bindings, **Response** for the game’s steering dead zone (degrees either side of centre), total steering lock and static or speed-dependent damping, and **Data** for telemetry. On **Response**, click a range to set its value, or use ↑ / ↓ to select and ← / → to adjust. The control guide explains the selected setting. Response settings are saved per wheel profile. **Base** reads the connected driver’s tuning settings. Select a setting, adjust the pending value and click **Apply to wheelbase** to disarm feedback, write it and check the readback. FF is a percentage of the wheelbase’s available force. The driver does not report calibrated torque in Nm. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. Supported rev LEDs and the gear display default to **On** for graphical driving. Switch either off independently under **Drive**. **F6** saves the current drive and starts your selection.
-
-Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
-
-The 458 m alpine circuit links sweeping bends, a slalom, cobblestones and kerbs. A short full-width ice patch and a separate right-side braking strip each return to dry asphalt. The lower-left map shows the next bend. Three, two and one stripe boards mark the approach to the braking sector. For a single straight pass with longer ice sections, use `play --track proving`. Use `play --track handling` for constant-radius left and right arcs (32 m), a 180° hairpin (22 m) and a separate asphalt return straight. Brake markers count down to the hairpin. At the end of either open course, press Enter or Esc on the finish screen to save and close.
-
-Use `play --track classic` for the 1.73 km road circuit. The pit straight leads into a fast north sweeper, then the ridge esses change direction before the carousel. The return leg links a valley left to a tighter double apex. A 9 m ice strip sits at the left edge of the pit straight. The racing line stays dry. Older recordings automatically use their original layout. The four-turn oval is available as `--track club-oval`. Use `--track original` to drive against a first-generation circuit ghost.
+Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
 ## Drive with a Fanatec wheel
 
+Open the garage and press **K** to calibrate steering, throttle and brake. Follow the prompts and press **Enter** to capture each position. Press **P** to bind your shift paddles. The game saves these settings to the active wheel profile.
+
 ![Garage wheel setup with live pedal meters](docs/wheel-garage.jpg)
 
-For in-game setup, choose your wheel and Manual in the garage, press **F6**, then reopen the garage. Press **K** and follow the steering, throttle and brake prompts. Profile 1 (CSL DD · Two pedals) uses ABS 2 for the throttle and ABS 5 for the brake. Both default to high when released, with the clutch unassigned. Profile 2 starts with throttle ABS 1, brake ABS 5 and clutch ABS 2. Profile 3 is a starting layout for the ClubSport DD+ GT3 bundle with V3 pedals connected to the base: throttle ABS 2, brake ABS 5 and clutch ABS 1. Confirm the three axes individually in **Inputs** and calibrate the load-cell brake at your preferred maximum pressure. The game reads these pedals through the selected wheel event device; separately connected USB pedals need a separate input-device binding. On the **Wheel** page, click an axis row to cycle through available inputs. The clutch and handbrake rows also offer **Unassigned**. The Wheel page shows game output, pedal peaks and calibrated throttle/brake input before dead zones. Use **Reset pedal peaks** to start a new measurement. The feedback status shows what happens on returning to drive. In **Drive**, rev LEDs and gear display are independent options for the next drive when the selected device exposes them. On **Wheel**, click **Invert throttle** or **Invert brake** to reverse that pedal and save the change to the active profile. On **Response**, set the release dead zone and full-press point independently for each pedal. Lower **Full brake at** to reach maximum braking with less pressure. Press **P** to bind downshift and upshift. Both procedures disarm force output. Press **F6** with the wheel’s FFB option selected to drive. The game saves bindings under the active profile in your user configuration directory.
+On **Wheel**, check the pedal meters and invert any pedal that reads backwards. On **Response**, lower **Full brake at** if you want full braking with less pressure. On **Drive**, choose a course or controller and press **F6** to start.
 
-For command-line setup, list the devices, select the wheel’s event path and follow the calibration prompts. The path below is the CSL DD used for testing.
+## Choose a course
+
+| Course | What to drive |
+| --- | --- |
+| Alpine (default) | A 458 m mixed-surface circuit with a slalom, cobbles, kerbs and two ice patches |
+| Classic | A 1.73 km road circuit with linked esses, a carousel and a dry racing line |
+| Club oval | Four sweeping turns joined by straights |
+| Handling | Left and right 32 m arcs followed by a 22 m radius hairpin |
+| Proving | A straight run with extended ice sections |
+| Original | The first-generation circuit for older ghosts |
+
+Select Alpine, Classic, Handling or Proving in the garage, or launch directly with `./fanatec-test-drive play --track classic`. Use `--track club-oval` or `--track original` for the older layouts.
+
+## Record a lap and race your ghost
+
+```sh
+./fanatec-test-drive play --record lap.ftd
+./fanatec-test-drive play --ghost lap.ftd
+```
+
+Finish a full lap for a time comparison. Use the same course for the ghost run. To watch the bundled lap, run `./fanatec-test-drive replay reference-lap.ftd`.
+
+## Driving controls
+
+| Control | Action |
+| --- | --- |
+| ↑ / ↓ | Apply throttle / brake with the keyboard |
+| ← / → | Steer left / right with the keyboard |
+| Space (hold) | Apply the keyboard handbrake |
+| Bound paddles | Shift down / up and take over from automatic shifting |
+| C | Cycle chase, bonnet and fixed cameras |
+| Backquote (grave accent) | Show or hide the performance panel |
+| Tab | Show or hide the telemetry graph |
+| H / D | With telemetry open, cycle the signal / switch between the last 10 seconds and 100 metres |
+| G | Open the garage or return to the current drive |
+| [ / ] | Decrease / increase game gain by 10 percentage points during live play |
+| F | Cycle the solo force-feedback effect during live play |
+| F1 | Toggle wheel forces while the game window is focused and a force-feedback backend is selected |
+| R | Recover to the track centre, including while recording. With legacy physics, restart if telemetry logging is off |
+| Esc | Finish the session and write the requested recording and results |
+| Enter | Close the finish screen after completing an open course |
+| Ctrl+C (terminal) | Interrupt the session and save requested output, including while paused after focus loss |
+
+## Garage controls
+
+| Page | Control | Action |
+| --- | --- | --- |
+| Any | Tab / G | Cycle garage pages / return to the current drive |
+| Drive | F2 / F3 | Cycle course / controller |
+| Drive | F4 / F5 | Switch manual driving and autopilot / select the next binding profile |
+| Drive | O / Y | Toggle supported rev LEDs / gear display for the next drive |
+| Any | F6 | Save the current drive and start the selected setup |
+| Wheel | K / P | Start steering and pedal calibration / bind shift paddles. Both disarm feedback |
+| Wheel | Enter | Capture the requested axis position or pressed paddle |
+| Wheel | Q / W / E / M | Cycle the throttle / brake / clutch / handbrake axis |
+| Wheel | F7 / F8 / I / N | Invert throttle / brake / clutch / handbrake |
+| Wheel | Backspace | Reset pedal peaks |
+| Response | ↑ / ↓, then ← / → | Select a setting, then decrease / increase its value |
+| Response | A / B | Cycle static / dynamic damping |
+| Response | Z / L | Cycle steering dead zone / steering lock |
+| Response | F9 / F10 | Cycle throttle release dead zone / full-throttle point |
+| Response | F11 / F12 | Cycle brake release dead zone / full-brake point |
+| Response | [ / ], F | Adjust game gain or cycle the solo effect |
+| Base | J, − / =, V | Select a driver setting, decrease / increase its pending value, then apply it to the wheelbase |
+| Data | T / U | Toggle telemetry / USB recording |
+| Data | 1–8 | Toggle steering, throttle, brake, speed, yaw, slip, force level and gain channels, respectively |
+| Data | Backquote / 0 | Toggle the performance panel / switch between compact and detailed views |
+| Data | 9 | Toggle performance samples in the telemetry recording |
+
+Losing window focus pauses a force-feedback drive. Refocusing resumes it automatically.
+
+## Wheel setup and feedback options
+
+Use `play --keyboard` to select the keyboard, `play --wheel <event-path>` to select a wheel, or `play --backend trace` for input-only driving. Use `play --garage` to start in the garage.
+
+The three wheel profiles start with these Linux ABS axis assignments. Confirm them on **Inputs** and calibrate the brake at your preferred maximum pressure. Pedals connected separately by USB need a separate input-device binding.
+
+| Profile | Throttle | Brake | Clutch |
+| --- | --- | --- | --- |
+| 1 · CSL DD, two pedals | 2 | 5 | Unassigned |
+| 2 | 1 | 5 | 2 |
+| 3 · ClubSport DD+ GT3 with V3 pedals connected to the base | 2 | 5 | 1 |
+
+Supported rev LEDs and gear displays default to on. Toggle each under **Drive**. **Response** saves damping, steering and pedal settings per profile. On **Base**, **Apply to wheelbase** disarms feedback, writes the pending driver setting and checks its readback.
+
+### Command-line calibration
+
+List the devices and substitute your wheel’s event path for the CSL DD example below.
 
 ```sh
 ./fanatec-test-drive devices
@@ -38,35 +119,22 @@ wheel=/dev/input/by-id/usb-Fanatec_FANATEC_Wheel-event-joystick
 ./fanatec-test-drive calibrate "$wheel" wheel.json
 ```
 
-Close other force-feedback applications. This command uses the wheel and pedals for input, enables native Linux force feedback at 5% game gain and records your drive. Use a fresh recording filename for each lap you want to keep.
+Close other force-feedback applications. For a low-gain test run with this calibration, use a fresh recording filename.
 
 ```sh
 ./fanatec-test-drive play --wheel "$wheel" --calibration wheel.json \
   --backend evdev --device "$wheel" --arm-hardware --gain 5 --record lap.ftd
 ```
 
-Current-physics evdev laps use front-tyre steering torque and contact-driven road detail. Begin qualification at **5%** game gain with Profile 1. Check restoring direction in both turns, hold a steady corner, then compare smooth asphalt, cobbles and a single kerb. For a matched comparison, add `--periodic-texture` to move cobbles to a dedicated sine slot; the game falls back to the mixed constant force if that slot is unavailable. Use `--telemetry --out <directory> --record <file>` for a reproducible drive. Full telemetry includes the mixer channels and the evdev worker’s most recent delivery. The summary records mixer settings and loaded module identity. Kernel acceptance and USB reports do not measure physical wheel torque.
-
-Driving defaults to 75% game gain and feedback revision 5. It uses the revision 2 steering curve with 6% lighter baseline weight, tyre scrub and extra centring while trail braking. Centring eases as the front tyres slide. Use `--rack-only` to isolate the rack or `--ffb-revision 2` for the older response. The default condition is damper alone. Enable medium friction with `--condition-mode friction` (5.25% full-scale cap at 35% gain), or select inertia with `--condition-mode inertia`. The optional `--gentler-throttle` maps half pedal to 40% throttle and full pedal to 100%. [Steering feedback measurements](qualification/physics/ffb-v3.md)
-
-Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a recorded lap, you can use your own `.ftd` as the ghost. The HUD shows your time difference at the same track position once a complete reference lap is available. Gearing is automatic until you shift with a bound paddle.
-
-| Control | Action |
-| --- | --- |
-| C | Switch chase and bonnet cameras |
-| Backquote (grave accent) | Show or hide the performance panel |
-| Tab | Show telemetry. H selects a signal and D switches between the last 10 seconds and 100 metres |
-| G | Open the garage. With a wheel in manual play, K calibrates axes and P binds paddles in the active profile. Both disarm forces |
-| [ / ] or F | Adjust game gain or cycle the solo effect during live play |
-| Enter | Resume force feedback after switching away from the game |
-| Space (hold) | Apply the handbrake when driving with the keyboard |
-| F1 | Toggle wheel forces while driving with force feedback selected |
-| R | Recover to the track centre at your current position, including while recording. Legacy physics restarts an unlogged run. |
-| Esc | Finish and write the requested recording and results |
+Driving uses feedback revision 5 and a damper by default. Use `--rack-only` to isolate steering rack forces, `--ffb-revision 2` for the older response, or `--condition-mode friction` or `inertia` to change the resistance effect. For cobble comparisons, `--periodic-texture` requests a dedicated sine effect. The optional `--gentler-throttle` maps half pedal to 40% throttle. [Steering feedback measurements](qualification/physics/ffb-v3.md)
 
 ## Record and compare
 
-Use a fresh output directory for each run. These commands drive a scripted lap without a display or wheel, replay its inputs and compare the simulation and requested effects.
+Use `--out <directory>` for a session summary and graphical frame timings. Add `--telemetry` for per-tick data in `telemetry.jsonl`. From the garage, **Data** lets you select channels and start logging. New sessions default to `$XDG_STATE_HOME/fanatec-test-drive` (usually `~/.local/state/fanatec-test-drive`).
+
+**Record performance** adds frame times, simulation timing and CPU/GPU readings to telemetry up to four times per second, even with the panel hidden. Hardware sensors refresh once per second. Unavailable readings are `null`.
+
+The graphical and headless runners share a 120 Hz simulation. To compare two runs, use fresh output directories. Omit `--distance` for a time-based plot.
 
 ```sh
 ./fanatec-test-drive-headless run --headless --out baseline --record baseline.ftd --telemetry
@@ -74,10 +142,6 @@ Use a fresh output directory for each run. These commands drive a scripted lap w
 ./fanatec-test-drive-headless compare baseline replay
 ./fanatec-test-drive-headless plot baseline distance.svg --distance
 ```
-
-`--record` saves inputs for replay. `--out` writes `summary.json` and, in graphical sessions, frame timings. Add `--telemetry` with `--out` to write per-tick `telemetry.jsonl`. In the garage, **T** starts, pauses or resumes logging and creates a session folder under `$XDG_STATE_HOME/fanatec-test-drive` (normally `~/.local/state/fanatec-test-drive`) if needed. Garage keys **1–8** toggle individual log channels. **U** starts or stops a wheel-filtered USB capture when you select a wheel. The monitor must be readable by the game. Use `--monitor-source PATH` for an existing authorized reader. Omit `--distance` from `plot` for a time graph.
-
-In **Garage → Data**, choose whether to show the performance panel and select compact or detailed readings. **Record performance** adds a `performance` object to the next driving telemetry row up to four times per second, even with the panel hidden. Samples include the simulation tick, frame interval, p99 and frames over 25 ms in the last 240 frames, maximum drive-step time accumulated per frame and maximum step count since the previous sample, CPU/GPU usage, RAM/VRAM and temperatures. Hardware sensors refresh once per second. Unavailable readings are `null`.
 
 ## Build from source
 
