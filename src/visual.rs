@@ -537,6 +537,14 @@ fn controls(
     mut exit: MessageWriter<AppExit>,
     mut fixed: ResMut<Time<Fixed>>,
 ) {
+    // A wheel session can remain focus-paused without another simulation step.
+    if s.cancel.load(Ordering::Relaxed) {
+        if s.detail.is_empty() {
+            s.detail = "interrupted".into();
+        }
+        exit.write(AppExit::Success);
+        return;
+    }
     let pressed = |key| k.just_pressed(key) || menu.clicked == Some(key);
     if v.wait_for_wheel_focus(window.single().is_ok_and(|w| w.focused), &mut s) {
         return;
