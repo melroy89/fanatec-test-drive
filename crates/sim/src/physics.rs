@@ -9,6 +9,8 @@ use rapier3d_f64::{
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
 pub const GEOMETRY_VERSION: u32 = 6;
+// Recordings from the predictive cone-contact trial retain their original physics.
+pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
 const GUARDRAIL: u128 = 1;
 pub const PARAMETER_VERSION: u32 = 5;
@@ -500,12 +502,13 @@ impl Simulator {
                     if n % 2 == 0 { -2.7 } else { 2.7 },
                     0.3,
                 );
-                let h = bodies.insert(
-                    RigidBodyBuilder::dynamic()
-                        .translation(V::from(p))
-                        .ccd_enabled(true)
-                        .build(),
-                );
+                let body = RigidBodyBuilder::dynamic().translation(V::from(p));
+                let body = if version == PREDICTIVE_CONE_VERSION {
+                    body.soft_ccd_prediction(0.15)
+                } else {
+                    body.ccd_enabled(true)
+                };
+                let h = bodies.insert(body.build());
                 colliders.insert_with_parent(
                     ColliderBuilder::cone(0.25, 0.15).mass(2.).build(),
                     h,
@@ -1022,10 +1025,13 @@ impl Simulator {
             &mut self.impulse,
             &mut self.multibody,
             &mut self.ccd,
-            Some(&mut self.queries),
+            None,
             &(),
             &(),
         );
+        // Rebuild from current bounds. Incremental updates made tyre raycasts
+        // progressively more expensive over long drives on the circuit.
+        self.queries.update(&self.colliders);
         self.state.substeps += 1;
         self.snapshot();
         if let Some(mut lead) = self.lead_vehicle.take() {

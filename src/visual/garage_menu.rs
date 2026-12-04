@@ -378,6 +378,13 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             ),
             (
                 Page::Data,
+                [
+                    (KeyCode::Backquote, "Performance panel"),
+                    (KeyCode::Digit0, "Panel detail"),
+                ],
+            ),
+            (
+                Page::Data,
                 [(KeyCode::Digit1, "Steering"), (KeyCode::Digit2, "Throttle")],
             ),
             (
@@ -427,6 +434,7 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (Page::Response, KeyCode::BracketRight, "Increase force gain"),
             (Page::Response, KeyCode::KeyF, "Solo effect"),
             (Page::Data, KeyCode::KeyT, "Telemetry recording"),
+            (Page::Data, KeyCode::Digit9, "Record performance"),
             (Page::Data, KeyCode::KeyU, "USB recording"),
         ] {
             row(c, &font, Some(page), Action::Key(key), label);
@@ -872,6 +880,24 @@ pub(super) fn labels(
                     .opts
                     .solo
                     .map_or_else(|| "All".into(), |n| format!("Type {n}")),
+                KeyCode::Backquote => if s.opts.performance_panel {
+                    "On"
+                } else {
+                    "Off"
+                }
+                .into(),
+                KeyCode::Digit0 => if s.opts.performance_details {
+                    "Detailed"
+                } else {
+                    "Compact"
+                }
+                .into(),
+                KeyCode::Digit9 => if s.opts.no_performance_telemetry {
+                    "Off"
+                } else {
+                    "On"
+                }
+                .into(),
                 KeyCode::KeyT => if s.opts.telemetry { "On" } else { "Off" }.into(),
                 KeyCode::KeyU => if s.capture.is_some() { "On" } else { "Off" }.into(),
                 other => [

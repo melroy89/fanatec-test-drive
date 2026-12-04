@@ -191,9 +191,11 @@ fn next_drive_preserves_independent_auxiliary_selections() {
     let path = PathBuf::from(std::env::var_os("FTD_TEST_WHEEL").unwrap());
     let mut s = session(true, false);
     s.opts.record = None;
+    let mut settings = drive_settings::Settings::new(&s);
+    assert!(!settings.has_display && !settings.has_rpm_leds);
+    settings.controls();
+    assert!(settings.rpm_leds && settings.gear_display);
     s.opts.wheel = Some(path);
-    s.opts.rpm_leds = true;
-    s.opts.gear_display = true;
     let mut settings = drive_settings::Settings::new(&s);
     assert!(settings.has_display && settings.has_rpm_leds);
     for (leds, display) in [(true, true), (false, true), (true, false), (false, false)] {
@@ -202,6 +204,11 @@ fn next_drive_preserves_independent_auxiliary_selections() {
         let command = settings.command(&s).unwrap();
         assert_eq!(command.get_args().any(|a| a == "--rpm-leds"), leds);
         assert_eq!(command.get_args().any(|a| a == "--gear-display"), display);
+        assert_eq!(command.get_args().any(|a| a == "--rpm-leds=false"), !leds);
+        assert_eq!(
+            command.get_args().any(|a| a == "--gear-display=false"),
+            !display
+        );
         assert!(!command.get_args().any(|a| a == "--arm-hardware"));
     }
 }

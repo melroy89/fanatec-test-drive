@@ -14,7 +14,7 @@ From the extracted Linux package, run:
 
 With force feedback enabled, losing window focus pauses an active drive and its feedback. Refocusing the game resumes both.
 
-Press **G** for the garage, or launch directly into it with `play --garage`. Use **Drive** for session setup, **Wheel** for bindings, **Response** for the game’s steering dead zone (degrees either side of centre), total steering lock and static or speed-dependent damping, and **Data** for telemetry. On **Response**, click a range to set its value, or use ↑ / ↓ to select and ← / → to adjust. The control guide explains the selected setting. Response settings are saved per wheel profile. **Base** reads the connected driver’s tuning settings. Select a setting, adjust the pending value and click **Apply to wheelbase** to disarm feedback, write it and check the readback. FF is a percentage of the wheelbase’s available force. The driver does not report calibrated torque in Nm. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. **F6** saves the current drive and starts your selection.
+Press **G** for the garage, or launch directly into it with `play --garage`. Use **Drive** for session setup, **Wheel** for bindings, **Response** for the game’s steering dead zone (degrees either side of centre), total steering lock and static or speed-dependent damping, and **Data** for telemetry. On **Response**, click a range to set its value, or use ↑ / ↓ to select and ← / → to adjust. The control guide explains the selected setting. Response settings are saved per wheel profile. **Base** reads the connected driver’s tuning settings. Select a setting, adjust the pending value and click **Apply to wheelbase** to disarm feedback, write it and check the readback. FF is a percentage of the wheelbase’s available force. The driver does not report calibrated torque in Nm. **Tab** cycles these pages. **F2** cycles courses, **F3** cycles keyboard and detected wheels (with or without force feedback), **F4** switches manual driving and autopilot, and **F5** selects one of three binding profiles per wheel model. Supported rev LEDs and the gear display default to **On** for graphical driving. Switch either off independently under **Drive**. **F6** saves the current drive and starts your selection.
 
 Use **↑ / ↓** for throttle and brake, **← / →** to steer and **Esc** to finish. The default `trace` backend lets you drive without a wheel. To watch the packaged reference lap, run `./fanatec-test-drive replay reference-lap.ftd`.
 
@@ -50,6 +50,7 @@ Add `--ghost reference-lap.ftd` to race the packaged ghost. After finishing a re
 | Control | Action |
 | --- | --- |
 | C | Switch chase and bonnet cameras |
+| Backquote (grave accent) | Show or hide the performance panel |
 | Tab | Show telemetry. H selects a signal and D switches between the last 10 seconds and 100 metres |
 | G | Open the garage. With a wheel in manual play, K calibrates axes and P binds paddles in the active profile. Both disarm forces |
 | [ / ] or F | Adjust game gain or cycle the solo effect during live play |
@@ -71,6 +72,8 @@ Use a fresh output directory for each run. These commands drive a scripted lap w
 ```
 
 `--record` saves inputs for replay. `--out` writes `summary.json` and, in graphical sessions, frame timings. Add `--telemetry` with `--out` to write per-tick `telemetry.jsonl`. In the garage, **T** starts, pauses or resumes logging and creates a session folder under `$XDG_STATE_HOME/fanatec-test-drive` (normally `~/.local/state/fanatec-test-drive`) if needed. Garage keys **1–8** toggle individual log channels. **U** starts or stops a wheel-filtered USB capture when you select a wheel. The monitor must be readable by the game. Use `--monitor-source PATH` for an existing authorized reader. Omit `--distance` from `plot` for a time graph.
+
+In **Garage → Data**, choose whether to show the performance panel and select compact or detailed readings. **Record performance** adds a `performance` object to the next driving telemetry row up to four times per second, even with the panel hidden. Samples include the simulation tick, frame interval, p99 and frames over 25 ms in the last 240 frames, maximum drive-step time accumulated per frame and maximum step count since the previous sample, CPU/GPU usage, RAM/VRAM and temperatures. Hardware sensors refresh once per second. Unavailable readings are `null`.
 
 ## Build from source
 

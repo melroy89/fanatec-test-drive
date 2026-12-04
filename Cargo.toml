@@ -13,7 +13,7 @@ serde_json = {version="1",features=["float_roundtrip"]}
 blake3 = "1"
 evdev = "0.13.2"
 ctrlc = "3"
-bevy = {version="=0.20.1",optional=true,default-features=false,features=["std","default_app","bevy_winit","x11","multi_threaded","3d_bevy_render","bevy_gltf","smaa_luts","bevy_ui_render","default_font","png","keyboard","mouse"]}
+bevy = {version="=0.20.1",optional=true,default-features=false,features=["std","default_app","bevy_winit","x11","multi_threaded","3d_bevy_render","bevy_gltf","smaa_luts","sysinfo_plugin","bevy_ui_render","default_font","png","keyboard","mouse"]}
 
 [features]
 default=["visual"]

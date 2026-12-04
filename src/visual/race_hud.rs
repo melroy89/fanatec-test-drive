@@ -47,7 +47,13 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 
-pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
+pub(super) fn setup(
+    mut c: Commands,
+    assets: Res<AssetServer>,
+    device: Res<bevy::render::renderer::RenderDevice>,
+    mut materials: ResMut<Assets<super::performance::GraphMaterial>>,
+) {
+    let graphs = super::performance::Graphs::new(&device, &mut materials);
     let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
     c.spawn((
         Speed,
@@ -224,6 +230,9 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             position_type: PositionType::Absolute,
             top: px(28),
             right: px(28),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::End,
+            row_gap: px(8),
             ..default()
         },
     ))
@@ -237,7 +246,9 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             BackgroundColor(BACK),
             label(&font, "", 15., MUTED),
         ));
+        super::performance::spawn(h, &font, &graphs);
     });
+    c.insert_resource(graphs);
 }
 
 // Chassis settling can move the projected station across the timing line at rest.
@@ -403,6 +414,11 @@ pub(super) fn update(
                 if car.speed_kmh().abs() < 1. && s.replay.is_none() {
                     line.push_str("    R Recover    G Garage");
                 }
+                line.push_str(if s.opts.performance_panel {
+                    "    ~ Hide FPS"
+                } else {
+                    "    ~ Show FPS"
+                });
                 if v.engineering {
                     let _ = write!(
                         line,

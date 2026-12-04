@@ -358,8 +358,8 @@ impl Settings {
             track: s.opts.track,
             pilot: s.pilot,
             slot: s.opts.profile,
-            rpm_leds: s.opts.rpm_leds,
-            gear_display: s.opts.gear_display,
+            rpm_leds: s.opts.rpm_leds.unwrap_or(true),
+            gear_display: s.opts.gear_display.unwrap_or(true),
             controller_label: controls.label(),
             controls,
         }
@@ -498,11 +498,19 @@ impl Settings {
                     .arg("--arm-hardware");
             }
             cmd.arg("--wheel").arg(path);
-            if self.has_rpm_leds && self.rpm_leds {
-                cmd.arg("--rpm-leds");
+            if self.has_rpm_leds {
+                cmd.arg(if self.rpm_leds {
+                    "--rpm-leds"
+                } else {
+                    "--rpm-leds=false"
+                });
             }
-            if self.has_display && self.gear_display {
-                cmd.arg("--gear-display");
+            if self.has_display {
+                cmd.arg(if self.gear_display {
+                    "--gear-display"
+                } else {
+                    "--gear-display=false"
+                });
             }
             let same = s.opts.wheel.as_ref().and_then(|p| p.canonicalize().ok())
                 == Some(path.canonicalize()?);
@@ -551,6 +559,18 @@ impl Settings {
                             .join(","),
                     );
                 }
+            }
+        }
+        for (enabled, flag) in [
+            (s.opts.performance_panel, "--performance-panel"),
+            (s.opts.performance_details, "--performance-details"),
+            (
+                s.opts.no_performance_telemetry,
+                "--no-performance-telemetry",
+            ),
+        ] {
+            if enabled {
+                cmd.arg(flag);
             }
         }
         if s.opts.out.is_some() || s.opts.record.is_some() {

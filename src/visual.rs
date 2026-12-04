@@ -1,4 +1,5 @@
 pub(crate) mod garage_menu;
+mod performance;
 mod race_hud;
 use super::instruments::Instruments;
 use super::*;
@@ -99,6 +100,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::setup,
             ),
         )
+        .add_plugins(performance::PerformancePlugin)
         .add_systems(FixedUpdate, drive)
         .add_systems(
             Update,
@@ -474,6 +476,7 @@ impl View {
     }
 }
 fn drive(
+    mut timing: ResMut<performance::DriveTiming>,
     mut s: NonSendMut<Session>,
     mut instruments: ResMut<Instruments>,
     mut view: ResMut<View>,
@@ -503,11 +506,13 @@ fn drive(
         return;
     }
     let before = s.car.tick;
+    let started = Instant::now();
     if let Err(e) = s.step(i) {
         s.detail = e.to_string();
         let _ = s.disarm();
         s.done = true
     } else if before != s.car.tick {
+        timing.record(started.elapsed());
         instruments.record(&s);
     }
 }
@@ -535,6 +540,17 @@ fn controls(
     let pressed = |key| k.just_pressed(key) || menu.clicked == Some(key);
     if v.wait_for_wheel_focus(window.single().is_ok_and(|w| w.focused), &mut s) {
         return;
+    }
+    if pressed(KeyCode::Backquote) {
+        s.opts.performance_panel = !s.opts.performance_panel;
+    }
+    if v.garage && menu.page == garage_menu::Page::Data {
+        if pressed(KeyCode::Digit0) {
+            s.opts.performance_details = !s.opts.performance_details;
+        }
+        if pressed(KeyCode::Digit9) {
+            s.opts.no_performance_telemetry = !s.opts.no_performance_telemetry;
+        }
     }
     if player_finished_lane(&s) {
         if pressed(KeyCode::Escape) || pressed(KeyCode::Enter) {

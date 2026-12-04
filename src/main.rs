@@ -186,10 +186,10 @@ struct Options {
     /// Compare a dedicated sine slot for cobbles in current-physics evdev laps.
     #[arg(long)]
     periodic_texture: bool,
-    #[arg(long)]
-    rpm_leds: bool,
-    #[arg(long)]
-    gear_display: bool,
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    rpm_leds: Option<bool>,
+    #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
+    gear_display: Option<bool>,
     /// Steering, throttle and brake ABS codes (Profile 1 defaults to 0,2,5).
     #[arg(long, value_delimiter = ',')]
     axes: Vec<u16>,
@@ -204,6 +204,15 @@ struct Options {
     ghost: Option<PathBuf>,
     #[arg(long)]
     telemetry: bool,
+    /// Show performance statistics while driving.
+    #[arg(long)]
+    performance_panel: bool,
+    /// Include frame pacing and simulation details in the visible panel.
+    #[arg(long)]
+    performance_details: bool,
+    /// Omit performance samples from graphical telemetry recordings.
+    #[arg(long)]
+    no_performance_telemetry: bool,
     /// Select individual signals for the JSONL log (default: complete frames).
     #[arg(long, value_enum, value_delimiter = ',')]
     channels: Option<Vec<report::Channel>>,
@@ -396,6 +405,8 @@ struct Session {
     aux: Option<garage::Aux>,
     hash: blake3::Hasher,
     stream: Option<fs::File>,
+    #[cfg(feature = "visual")]
+    performance_sample: Option<serde_json::Value>,
     calls: u64,
     submissions: u64,
     prev: Effect,
@@ -424,7 +435,11 @@ fn load(p: &Path) -> Result<Tape> {
             .is_none_or(|v| (1..=steering_feedback::REVISION).contains(&v))
             && (t.version == 1
                 || (t.version == physics::PHYSICS_VERSION
-                    && matches!(t.geometry_version, Some(2..=physics::GEOMETRY_VERSION))
+                    && matches!(
+                        t.geometry_version,
+                        Some(2..=physics::GEOMETRY_VERSION)
+                            | Some(physics::PREDICTIVE_CONE_VERSION)
+                    )
                     && t.parameter_version == t.physics.map(physics::Config::parameter_version)
                     && t.physics.is_some_and(|c| [240, 480].contains(&c.chassis_hz)
                         && [4, 8].contains(&c.rotational_steps))))
@@ -499,13 +514,26 @@ impl Session {
             })
             .transpose()?;
         let wheel = opts.wheel.as_ref().map(DeviceOpen::wheel).transpose()?;
-        let aux = if opts.rpm_leds || opts.gear_display {
+        let supported = if !opts.headless
+            && replay.is_none()
+            && (opts.rpm_leds.is_none() || opts.gear_display.is_none())
+        {
+            opts.wheel
+                .as_deref()
+                .and_then(|path| garage::output_capabilities(path).ok())
+                .unwrap_or_default()
+        } else {
+            (false, false)
+        };
+        let leds = opts.rpm_leds.unwrap_or(supported.0);
+        let display = opts.gear_display.unwrap_or(supported.1);
+        let aux = if leds || display {
             Some(garage::Aux::open(
                 opts.wheel
                     .as_deref()
                     .ok_or_else(|| anyhow::anyhow!("select --wheel for auxiliary output"))?,
-                opts.rpm_leds,
-                opts.gear_display,
+                leds,
+                display,
             )?)
         } else {
             None
@@ -728,6 +756,8 @@ impl Session {
             aux,
             hash: blake3::Hasher::new(),
             stream,
+            #[cfg(feature = "visual")]
+            performance_sample: None,
             calls: 0,
             submissions: 0,
             prev: bench(0),
@@ -1313,6 +1343,14 @@ impl Session {
                 let submitted = self.submissions + transport.as_ref().map_or(0, |t| t.submitted);
                 let accepted = self.calls + transport.as_ref().map_or(0, |t| t.uploads);
                 serde_json::json!({"mixer":mixed.then_some(&self.mixer),"periodic_request":cobbles,"transport":transport,"state":self.car,"input":self.input,"request":e,"conditions":conditions,"bench":phase,"coefficient_signs":sign_pair,"submitted_batches":submitted,"accepted_batches":accepted,"usb_observed":null,"output_stages":self.output.counters(),"condition_stages":self.resistance.iter().map(Output::counters).collect::<Vec<_>>(),"aux_stages":self.aux.as_ref().map(garage::Aux::counters),"alignment_clipped":if mixed {self.mixer.steering_limited} else {self.car.alignment_clipped}})
+            };
+            #[cfg(feature = "visual")]
+            let frame = {
+                let mut frame = frame;
+                if let Some(sample) = self.performance_sample.take() {
+                    frame["performance"] = sample;
+                }
+                frame
             };
             serde_json::to_writer(&mut *f, &frame)?;
             writeln!(f)?
