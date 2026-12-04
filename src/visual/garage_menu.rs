@@ -49,9 +49,9 @@ pub(super) struct Menu {
     pub(super) page: Page,
     pub(super) clicked: Option<KeyCode>,
 }
-pub(crate) const ACCENT: Color = Color::srgb(1.0, 0.73, 0.20);
-pub(crate) const PANEL: Color = Color::srgba(0.045, 0.053, 0.060, 0.94);
-const TILE: Color = Color::srgba(0.13, 0.145, 0.15, 0.42);
+pub(crate) const ACCENT: Color = Color::srgb(0.49, 0.70, 1.0);
+pub(crate) const PANEL: Color = Color::srgba(0.035, 0.059, 0.10, 0.94);
+const TILE: Color = Color::srgba(0.085, 0.123, 0.18, 0.42);
 const PALE: Color = Color::srgb(0.68, 0.73, 0.74);
 const INK: Color = Color::srgb(0.07, 0.08, 0.08);
 fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
@@ -561,14 +561,14 @@ pub(super) fn interact(
             || matches!(row.1,Action::Key(key) if page==Page::Response && Some(key)==menu.selected);
         bg.0 = if matches!(row.1, Action::Key(KeyCode::F6 | KeyCode::KeyK)) {
             if hover {
-                Color::srgb(1., 0.85, 0.49)
+                Color::srgb(0.70, 0.82, 1.)
             } else {
                 ACCENT
             }
         } else if active {
-            Color::srgb(0.31, 0.24, 0.12)
+            Color::srgb(0.15, 0.27, 0.43)
         } else if hover {
-            Color::srgb(0.19, 0.20, 0.21)
+            Color::srgb(0.14, 0.18, 0.24)
         } else if enabled {
             TILE
         } else {

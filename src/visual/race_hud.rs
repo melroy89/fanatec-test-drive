@@ -2,7 +2,7 @@ use super::*;
 
 const WHITE: Color = Color::srgb(0.96, 0.97, 0.98);
 const MUTED: Color = Color::srgb(0.77, 0.80, 0.83);
-const BACK: Color = Color::srgba(0.035, 0.045, 0.053, 0.85);
+const BACK: Color = Color::srgba(0.035, 0.059, 0.10, 0.85);
 const SIGNAL: Color = garage_menu::ACCENT;
 
 #[derive(Component)]
@@ -280,7 +280,7 @@ pub(super) fn update(
             if segment.0 >= 24 {
                 Color::srgb(1., 0.26, 0.16)
             } else if segment.0 >= 19 {
-                SIGNAL
+                Color::srgb(1.0, 0.73, 0.20)
             } else {
                 WHITE
             }

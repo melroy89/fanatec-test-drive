@@ -362,7 +362,7 @@ pub(super) fn setup_map(
                 }
                 let pixel = ((centre.y + y) as usize * SIZE as usize + (centre.x + x) as usize) * 4;
                 data[pixel..pixel + 4].copy_from_slice(if i == 0 {
-                    &[255, 187, 51, 255]
+                    &[125, 179, 255, 255]
                 } else {
                     &[158, 189, 207, 255]
                 });
@@ -392,7 +392,7 @@ pub(super) fn setup_map(
             padding: UiRect::axes(px(8), px(2)),
             ..default()
         },
-        BackgroundColor(Color::srgba(0.035, 0.045, 0.053, 0.80)),
+        BackgroundColor(Color::srgba(0.035, 0.059, 0.10, 0.80)),
     ));
     c.spawn((
         MapPanel,
@@ -422,7 +422,7 @@ pub(super) fn setup_map(
         let y = (i / 40) as f32;
         if x.abs() < (y - 2.) * 0.49 && y < 28. + x.abs() * 0.43 {
             pixel.copy_from_slice(if x.abs() < (y - 9.) * 0.49 && y < 24. + x.abs() * 0.43 {
-                &[255, 198, 66, 255]
+                &[125, 179, 255, 255]
             } else {
                 &[28, 30, 30, 255]
             });
