@@ -6,7 +6,7 @@ jobs:
   replay:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
       - run: cargo test --workspace --locked --no-default-features
       - run: cargo build --locked --no-default-features
@@ -30,7 +30,7 @@ jobs:
   kernel-fixtures:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends linux-image-generic linux-headers-generic qemu-system-x86 busybox-static cpio zstd
       - name: Boot the driver decision fixtures in QEMU
         run: |
