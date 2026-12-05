@@ -2,6 +2,8 @@ mod audio;
 pub(crate) mod garage_menu;
 mod performance;
 mod race_hud;
+mod skid_marks;
+mod tyres;
 use super::instruments::Instruments;
 use super::*;
 use bevy::prelude::*;
@@ -131,6 +133,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
             ),
         )
         .add_systems(Last, close);
+    skid_marks::install(&mut app);
     audio::install(&mut app, &root);
     let status = app.run();
     if let Some(e) = outcome.borrow_mut().take() {

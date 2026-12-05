@@ -1,4 +1,4 @@
-use super::{Session, View, drive};
+use super::{Session, View, drive, tyres};
 use crate::engine_audio::{Bank, Drive, FRAMES_PER_TICK, Mixer, RATE};
 use bevy::{
     audio::{AddAudioSource, ChannelCount, SampleRate, Source},
@@ -42,6 +42,7 @@ pub(super) fn save_volume(value: u8) -> anyhow::Result<()> {
 struct Controls {
     // One coherent snapshot for the audio thread, with no locks or allocations.
     packed: Arc<AtomicU64>,
+    tyre_level: Arc<std::sync::atomic::AtomicU16>,
     generation: u16,
     tick: Option<u64>,
 }
@@ -56,22 +57,28 @@ impl Controls {
     }
 }
 #[derive(Asset, TypePath)]
-struct EngineSound {
-    bank: Arc<Bank>,
+struct DriveSound {
+    bank: Option<Arc<Bank>>,
+    tyres: Option<Arc<tyres::Tyres>>,
+    tyre_level: Arc<std::sync::atomic::AtomicU16>,
     controls: Arc<AtomicU64>,
 }
 struct Playback {
-    mixer: Mixer,
+    mixer: Option<Mixer>,
+    tyres: Option<tyres::Playback>,
+    tyre_level: Arc<std::sync::atomic::AtomicU16>,
     controls: Arc<AtomicU64>,
     last: u64,
     poll: u8,
     right: Option<f32>,
 }
-impl Decodable for EngineSound {
+impl Decodable for DriveSound {
     type Decoder = Playback;
     fn decoder(&self) -> Playback {
         Playback {
-            mixer: Mixer::new(self.bank.clone()),
+            mixer: self.bank.clone().map(Mixer::new),
+            tyres: self.tyres.clone().map(tyres::Playback::new),
+            tyre_level: self.tyre_level.clone(),
             controls: self.controls.clone(),
             last: u64::MAX,
             poll: 0,
@@ -86,6 +93,9 @@ impl Iterator for Playback {
             return Some(right);
         }
         if self.poll == 0 {
+            if let Some(tyres) = &mut self.tyres {
+                tyres.aim(self.tyre_level.load(Ordering::Relaxed));
+            }
             let word = self.controls.load(Ordering::Relaxed);
             if word != self.last {
                 let target = Drive {
@@ -94,22 +104,27 @@ impl Iterator for Playback {
                     volume: ((word >> 32) as u8) as f32 / 100.,
                 };
                 let volume_change = (word >> 32) as u8 != (self.last >> 32) as u8;
-                self.mixer.aim(
-                    target,
-                    if volume_change {
-                        RATE as usize / 50
-                    } else {
-                        FRAMES_PER_TICK
-                    },
-                    word >> 40 != self.last >> 40,
-                );
+                if let Some(mixer) = &mut self.mixer {
+                    mixer.aim(
+                        target,
+                        if volume_change {
+                            RATE as usize / 50
+                        } else {
+                            FRAMES_PER_TICK
+                        },
+                        word >> 40 != self.last >> 40,
+                    );
+                }
                 self.last = word;
             }
         }
         self.poll = (self.poll + 1) % 16;
-        let [left, right] = self.mixer.frame();
-        self.right = Some(right);
-        Some(left)
+        let [left, right] = self.mixer.as_mut().map_or([0.; 2], Mixer::frame);
+        // Lift the mono tyre bus by 6 dB, preserving stereo headroom on coincident peaks.
+        let tyre = 2. * self.tyres.as_mut().map_or(0., tyres::Playback::frame);
+        let tyre = tyre.clamp(-1. - left.min(right), 1. - left.max(right));
+        self.right = Some(right + tyre);
+        Some(left + tyre)
     }
 }
 impl Source for Playback {
@@ -137,27 +152,53 @@ pub(super) fn install(app: &mut App, assets: &Path) {
             .join("audio/procar")
     };
     let bank = match Bank::load(&dir) {
-        Ok(bank) => Arc::new(bank),
+        Ok(bank) => Some(Arc::new(bank)),
         Err(e) => {
             warn!("Procar engine audio unavailable: {e:#}");
-            return;
+            None
         }
     };
+    let tyres = match tyres::Tyres::load(&assets.join("audio/tyres")) {
+        Ok(bank) => Some(Arc::new(bank)),
+        Err(e) => {
+            warn!("Tyre audio unavailable: {e:#}");
+            None
+        }
+    };
+    if bank.is_none() && tyres.is_none() {
+        return;
+    }
     let controls = Controls::default();
-    let sound = EngineSound {
+    let sound = DriveSound {
         bank,
+        tyres,
+        tyre_level: controls.tyre_level.clone(),
         controls: controls.packed.clone(),
     };
-    app.add_audio_source::<EngineSound>()
+    app.add_audio_source::<DriveSound>()
         .insert_resource(controls);
     let handle = app
         .world_mut()
-        .resource_mut::<Assets<EngineSound>>()
+        .resource_mut::<Assets<DriveSound>>()
         .add(sound);
     app.world_mut().spawn(AudioPlayer(handle));
     app.add_systems(FixedUpdate, publish.after(drive))
         .add_systems(PostUpdate, publish)
         .add_systems(Last, fade_on_exit.after(super::close));
+}
+
+fn tyre_level(s: &Session, view: &View) -> u16 {
+    s.car
+        .dynamics
+        .as_ref()
+        .filter(|_| {
+            s.driving == crate::DrivingState::Driving
+                && !s.done
+                && !s.recovered
+                && !view.garage
+                && !view.paused_for_focus
+        })
+        .map_or(0, tyres::level)
 }
 
 fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>) {
@@ -167,8 +208,10 @@ fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>)
         }
         controls.tick = Some(s.car.tick);
     }
+    let active = !s.done && !view.garage && !view.paused_for_focus;
+    let level = tyre_level(&s, &view);
+    controls.tyre_level.store(level, Ordering::Relaxed);
     if let Some(d) = &s.car.dynamics {
-        let active = !s.done && !view.garage && !view.paused_for_focus;
         controls.publish(
             d.engine_omega * 60. / std::f64::consts::TAU,
             d.engine_drive_torque_nm,
@@ -181,11 +224,40 @@ fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>)
 fn fade_on_exit(
     mut exit: MessageReader<AppExit>,
     controls: Res<Controls>,
-    sinks: Query<&AudioSink, With<AudioPlayer<EngineSound>>>,
+    sinks: Query<&AudioSink, With<AudioPlayer<DriveSound>>>,
 ) {
     if exit.read().next().is_some() && !sinks.is_empty() {
+        controls.tyre_level.store(0, Ordering::Relaxed);
         controls.packed.fetch_and(!(0xff << 32), Ordering::Relaxed);
         // Only during teardown, after the wheel has been disarmed.
         std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn loaded_slip_is_audible_after_wheel_focus_and_garage_resume() {
+        let mut s = crate::session_tests::session(false, false);
+        let mut view = View::default();
+        s.armed = true;
+        let wheel = &mut s.car.dynamics.as_mut().unwrap().wheels[2];
+        wheel.contact = true;
+        wheel.material = Some(drive_sim::Surface::Asphalt);
+        wheel.load = 3200.;
+        wheel.longitudinal_slip = 2.;
+        wheel.grip_demand = 1.2;
+        let original = tyre_level(&s, &view);
+        assert!(original > 0);
+        view.wait_for_wheel_focus(false, &mut s);
+        assert_eq!(tyre_level(&s, &view), 0);
+        view.wait_for_wheel_focus(true, &mut s);
+        assert_eq!(tyre_level(&s, &view), original);
+        view.open_garage(&mut s);
+        assert_eq!(tyre_level(&s, &view), 0);
+        s.resume().unwrap();
+        view.garage = false;
+        assert_eq!(tyre_level(&s, &view), original);
     }
 }

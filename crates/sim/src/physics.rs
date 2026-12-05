@@ -216,6 +216,9 @@ pub struct WheelState {
     pub grip_demand: f64,
     #[serde(skip)]
     pub contact_vx: f64,
+    /// World-space support point and unit normal for presentation effects.
+    #[serde(skip)]
+    pub contact_patch: Option<[[f64; 3]; 2]>,
     #[serde(skip)]
     pub longitudinal_slip: f64,
     pub slip_angle: f64,
@@ -247,6 +250,7 @@ impl Default for WheelState {
             aligning: 0.,
             grip_demand: 0.,
             contact_vx: 0.,
+            contact_patch: None,
             longitudinal_slip: 0.,
             slip_angle: 0.,
             bristle: [0.; 2],
@@ -826,6 +830,7 @@ impl Simulator {
                 up.cross(&forward),
                 p.max_length + R + 0.12,
             );
+            w.contact_patch = None;
             w.contact = false;
             w.material = None;
             w.rolling_radius_visual = R;
@@ -871,6 +876,7 @@ impl Simulator {
                     w.load = tire_support;
                     let slip = [R * w.omega - vx, -vy];
                     if tire_support > 0. {
+                        w.contact_patch = Some([h.p.coords.into(), h.n.into()]);
                         w.contact_vx = vx;
                         w.longitudinal_slip = slip[0] / vx.abs().max(2.);
                     }
