@@ -28,8 +28,13 @@ impl Tyres {
             ensure!(!pcm.is_empty(), "empty tyre sample");
             Ok(pcm)
         }
-        let scrub = read(&dir.join("scrub.wav"))?;
-        ensure!(scrub.len() >= 81600, "incomplete Chrysler cornering take");
+        let scrub = read(&dir.join("scrub_long.wav"))?;
+        let light = 247_200..410_400;
+        let strong = 48_000..585_600;
+        ensure!(
+            scrub.len() >= light.end.max(strong.end),
+            "incomplete Chrysler cornering take"
+        );
         let cobble = read(&dir.join("cobble.wav"))?;
         ensure!(cobble.len() >= 4800, "incomplete cobble recording");
         let asphalt = read(&dir.join("asphalt.wav"))?;
@@ -41,8 +46,8 @@ impl Tyres {
                 read(&dir.join("kerb-2.wav"))?,
                 read(&dir.join("kerb-3.wav"))?,
             ],
-            // Light and tonal passages of take 03; keep the original PCM master.
-            textures: [seam(&scrub[10800..40800]), seam(&scrub[54600..81600])],
+            // Take 04: light scrub at 5.15–8.55 s and sustained squeal at 1.00–12.20 s.
+            textures: [seam(&scrub[light]), seam(&scrub[strong])],
             chirp: read(&dir.join("screech.wav"))?,
             hard_chirp: read(&dir.join("hard-screech.wav"))?,
         })
@@ -297,7 +302,7 @@ impl Playback {
         for (i, axle) in self.axles.iter_mut().enumerate() {
             let j = i * 3;
             axle.target = [
-                f32::from(control[j]) / 255. * 0.2233,
+                f32::from(control[j]) / 255. * 0.1126, // Match the louder light passage to the previous mix.
                 f32::from(control[j + 1]) / 255. * 0.1698,
             ];
             axle.pan_target = (f32::from(control[j + 2]) / 255. - 0.5) * 0.46;
