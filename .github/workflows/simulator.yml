@@ -11,7 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: rustup update stable && rustup default stable
-      - run: cargo test --release --workspace --locked --no-default-features
+      - run: cargo test --release --workspace --locked --no-default-features -- --skip physics::handling_tests::performance_two_car_tick_p99
+      - name: Measure two-car tick latency without competing workspace tests
+        run: cargo test --release --locked -p drive-sim --lib physics::handling_tests::performance_two_car_tick_p99 -- --exact --nocapture
       - run: cargo build --release --locked --no-default-features
       - name: Record and replay every effect scenario
         run: |
