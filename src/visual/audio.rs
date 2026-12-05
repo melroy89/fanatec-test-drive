@@ -42,7 +42,8 @@ pub(super) fn save_volume(value: u8) -> anyhow::Result<()> {
 struct Controls {
     // One coherent snapshot for the audio thread, with no locks or allocations.
     packed: Arc<AtomicU64>,
-    tyre_level: Arc<std::sync::atomic::AtomicU16>,
+    tyre_level: Arc<AtomicU64>,
+    road_level: Arc<AtomicU64>,
     generation: u16,
     tick: Option<u64>,
 }
@@ -60,13 +61,15 @@ impl Controls {
 struct DriveSound {
     bank: Option<Arc<Bank>>,
     tyres: Option<Arc<tyres::Tyres>>,
-    tyre_level: Arc<std::sync::atomic::AtomicU16>,
+    tyre_level: Arc<AtomicU64>,
+    road_level: Arc<AtomicU64>,
     controls: Arc<AtomicU64>,
 }
 struct Playback {
     mixer: Option<Mixer>,
     tyres: Option<tyres::Playback>,
-    tyre_level: Arc<std::sync::atomic::AtomicU16>,
+    tyre_level: Arc<AtomicU64>,
+    road_level: Arc<AtomicU64>,
     controls: Arc<AtomicU64>,
     last: u64,
     poll: u8,
@@ -79,6 +82,7 @@ impl Decodable for DriveSound {
             mixer: self.bank.clone().map(Mixer::new),
             tyres: self.tyres.clone().map(tyres::Playback::new),
             tyre_level: self.tyre_level.clone(),
+            road_level: self.road_level.clone(),
             controls: self.controls.clone(),
             last: u64::MAX,
             poll: 0,
@@ -95,6 +99,7 @@ impl Iterator for Playback {
         if self.poll == 0 {
             if let Some(tyres) = &mut self.tyres {
                 tyres.aim(self.tyre_level.load(Ordering::Relaxed));
+                tyres.aim_road(self.road_level.load(Ordering::Relaxed));
             }
             let word = self.controls.load(Ordering::Relaxed);
             if word != self.last {
@@ -120,11 +125,10 @@ impl Iterator for Playback {
         }
         self.poll = (self.poll + 1) % 16;
         let [left, right] = self.mixer.as_mut().map_or([0.; 2], Mixer::frame);
-        // Lift the mono tyre bus by 6 dB, preserving stereo headroom on coincident peaks.
-        let tyre = 2. * self.tyres.as_mut().map_or(0., tyres::Playback::frame);
-        let tyre = tyre.clamp(-1. - left.min(right), 1. - left.max(right));
-        self.right = Some(right + tyre);
-        Some(left + tyre)
+        let [tl, tr] = self.tyres.as_mut().map_or([0.; 2], tyres::Playback::frame);
+        const TYRE_GAIN: f32 = 1.26; // +2 dB on the shared tyre and road mix.
+        self.right = Some((right + TYRE_GAIN * tr).clamp(-1., 1.));
+        Some((left + TYRE_GAIN * tl).clamp(-1., 1.))
     }
 }
 impl Source for Playback {
@@ -173,6 +177,7 @@ pub(super) fn install(app: &mut App, assets: &Path) {
         bank,
         tyres,
         tyre_level: controls.tyre_level.clone(),
+        road_level: controls.road_level.clone(),
         controls: controls.packed.clone(),
     };
     app.add_audio_source::<DriveSound>()
@@ -187,7 +192,7 @@ pub(super) fn install(app: &mut App, assets: &Path) {
         .add_systems(Last, fade_on_exit.after(super::close));
 }
 
-fn tyre_level(s: &Session, view: &View) -> u16 {
+fn tyre_level(s: &Session, view: &View, generation: u16) -> u64 {
     s.car
         .dynamics
         .as_ref()
@@ -198,7 +203,9 @@ fn tyre_level(s: &Session, view: &View) -> u16 {
                 && !view.garage
                 && !view.paused_for_focus
         })
-        .map_or(0, tyres::level)
+        .map_or(0, |d| {
+            tyres::level(d, s.input, view.camera_mode == 1, generation)
+        })
 }
 
 fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>) {
@@ -209,7 +216,14 @@ fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>)
         controls.tick = Some(s.car.tick);
     }
     let active = !s.done && !view.garage && !view.paused_for_focus;
-    let level = tyre_level(&s, &view);
+    let level = tyre_level(&s, &view, controls.generation);
+    let road = s
+        .car
+        .dynamics
+        .as_ref()
+        .filter(|_| level != 0)
+        .map_or(0, tyres::road_level);
+    controls.road_level.store(road, Ordering::Relaxed);
     controls.tyre_level.store(level, Ordering::Relaxed);
     if let Some(d) = &s.car.dynamics {
         controls.publish(
@@ -248,16 +262,23 @@ mod tests {
         wheel.load = 3200.;
         wheel.longitudinal_slip = 2.;
         wheel.grip_demand = 1.2;
-        let original = tyre_level(&s, &view);
-        assert!(original > 0);
+        s.input.gas = 1.;
+        let original = tyre_level(&s, &view, 0);
+        assert!(original.to_le_bytes()[6] > 0);
         view.wait_for_wheel_focus(false, &mut s);
-        assert_eq!(tyre_level(&s, &view), 0);
+        assert_eq!(tyre_level(&s, &view, 0), 0);
         view.wait_for_wheel_focus(true, &mut s);
-        assert_eq!(tyre_level(&s, &view), original);
+        assert_eq!(tyre_level(&s, &view, 0), original);
         view.open_garage(&mut s);
-        assert_eq!(tyre_level(&s, &view), 0);
+        assert_eq!(tyre_level(&s, &view, 0), 0);
         s.resume().unwrap();
         view.garage = false;
-        assert_eq!(tyre_level(&s, &view), original);
+        assert_eq!(tyre_level(&s, &view, 0), original);
+        s.recovered = true;
+        assert_eq!(tyre_level(&s, &view, 1), 0);
+        s.recovered = false;
+        let resumed = tyre_level(&s, &view, 1).to_le_bytes();
+        assert_eq!(resumed[..7], original.to_le_bytes()[..7]);
+        assert_ne!(resumed[7], original.to_le_bytes()[7]);
     }
 }
