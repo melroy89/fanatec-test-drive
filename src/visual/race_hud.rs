@@ -6,6 +6,44 @@ const BACK: Color = Color::srgba(0.035, 0.055, 0.075, 0.85);
 const INK: Color = Color::srgb(0.038, 0.066, 0.095);
 const SIGNAL: Color = garage_menu::ACCENT;
 
+#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum RevGauge {
+    #[default]
+    Digital,
+    Analog,
+}
+
+impl RevGauge {
+    pub fn load() -> Self {
+        match preferences::read("rev-gauge").as_deref() {
+            Some("Analog") => Self::Analog,
+            _ => Self::Digital,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Digital => "Digital",
+            Self::Analog => "Analog",
+        }
+    }
+
+    pub fn toggle(&mut self) -> anyhow::Result<()> {
+        *self = match self {
+            Self::Digital => Self::Analog,
+            Self::Analog => Self::Digital,
+        };
+        preferences::write("rev-gauge", self.label())
+    }
+}
+
+#[derive(Component)]
+pub(super) struct Needle;
+
+fn dial_angle(rpm: f64) -> f32 {
+    -131. + 262. * (rpm / 8000.).clamp(0., 1.) as f32
+}
+
 #[derive(Component)]
 pub(super) enum Field {
     Rpm,
@@ -22,7 +60,51 @@ pub(super) enum Field {
 #[derive(Component)]
 pub(super) struct Progress;
 #[derive(Component)]
-pub(super) struct RevSegment(u8);
+pub(super) struct RevSegment(u16);
+
+fn rounded(x: f32, y: f32, width: f32, height: f32) -> Node {
+    Node {
+        border_radius: BorderRadius::MAX,
+        ..rect(x, y, width, height)
+    }
+}
+
+fn shift_lights(g: &mut ChildSpawnerCommands) {
+    // Two recessed lenses per 1,000 RPM division on the printed scale.
+    g.spawn((
+        rounded(28., 21., 286., 18.),
+        BackgroundColor(Color::srgb(0.018, 0.028, 0.042)),
+    ));
+    for i in 0..16 {
+        let x = 31. + (i as f32 + 0.5) * 17.5;
+        let tint = match i {
+            0..=7 => Color::srgb(0.04, 1., 0.55),
+            8..=11 => Color::srgb(1., 0.67, 0.06),
+            _ => Color::srgb(1., 0.1, 0.18),
+        };
+        g.spawn((
+            rounded(x - 6., 24., 12., 12.),
+            BackgroundColor(tint.with_alpha(0.2)),
+        ));
+        g.spawn((
+            RevSegment(i * 500),
+            Visibility::Hidden,
+            rounded(x - 11., 19., 22., 22.),
+            BackgroundColor(tint.with_alpha(0.07)),
+        ))
+        .with_children(|led| {
+            led.spawn((
+                rounded(3., 3., 16., 16.),
+                BackgroundColor(tint.with_alpha(0.21)),
+            ));
+            led.spawn((rounded(5., 5., 12., 12.), BackgroundColor(tint)));
+            led.spawn((
+                rounded(8., 8., 6., 6.),
+                BackgroundColor(WHITE.with_alpha(0.85)),
+            ));
+        });
+    }
+}
 #[derive(Component)]
 pub(super) struct Pedal(bool);
 
@@ -49,9 +131,133 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 
-fn cluster(c: &mut Commands, art: &Handle<Image>, font: &Handle<Font>, bold: &Handle<Font>) {
+fn pedals(g: &mut ChildSpawnerCommands, left: f32, right: f32, y: f32, width: f32) {
+    for (x, throttle, color) in [
+        (left, true, Color::srgb(0.32, 0.94, 0.67)),
+        (right, false, Color::srgb(1., 0.28, 0.18)),
+    ] {
+        g.spawn((
+            rect(x, y, width, 5.),
+            BackgroundColor(Color::srgba(0.68, 0.75, 0.83, 0.27)),
+        ))
+        .with_children(|track| {
+            track.spawn((
+                Pedal(throttle),
+                Node {
+                    height: percent(100),
+                    width: px(0),
+                    ..default()
+                },
+                BackgroundColor(color),
+            ));
+        });
+    }
+}
+
+fn analog_cluster(c: &mut Commands, font: &Handle<Font>) {
     c.spawn((
         Hud,
+        RevGauge::Analog,
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(32),
+            bottom: px(28),
+            width: px(216),
+            height: px(216),
+            ..default()
+        },
+    ))
+    .with_children(|g| {
+        let mut disk = rounded(0., 0., 216., 216.);
+        disk.border = UiRect::all(px(1));
+        g.spawn((
+            disk,
+            BackgroundColor(BACK),
+            BorderColor::all(MUTED.with_alpha(0.54)),
+        ));
+        g.spawn((
+            rounded(15., 15., 186., 186.),
+            BackgroundColor(INK.with_alpha(0.42)),
+        ));
+        // Rotate around the same pivot as the needle, including on fractional UI scales.
+        for i in 0..=32 {
+            let rpm = i * 250;
+            let angle = dial_angle(f64::from(rpm));
+            let major = i % 4 == 0;
+            let redline = rpm >= 7000;
+            let color = if redline {
+                Color::srgb(1., 0.23, 0.16)
+            } else {
+                WHITE
+            };
+            let (width, length) = if major { (3., 15.) } else { (2., 8.) };
+            let tick = || rounded(108. - width / 2., 6., width, length);
+            g.spawn((
+                rect(0., 0., 216., 216.),
+                UiTransform::from_rotation(Rot2::degrees(angle)),
+            ))
+            .with_children(|mark| {
+                let alpha = if redline || major { 0.78 } else { 0.36 };
+                mark.spawn((tick(), BackgroundColor(color.with_alpha(alpha))));
+                mark.spawn((
+                    RevSegment(rpm),
+                    Visibility::Hidden,
+                    tick(),
+                    BackgroundColor(color),
+                ));
+            });
+            if major {
+                let a = angle.to_radians();
+                g.spawn((
+                    rect(96. + 76. * a.sin(), 99. - 76. * a.cos(), 24., 20.),
+                    TextLayout::justify(Justify::Center),
+                    label(
+                        font,
+                        &(i / 4).to_string(),
+                        13.,
+                        if redline { color } else { MUTED },
+                    ),
+                ));
+            }
+        }
+        g.spawn((Needle, rect(0., 0., 216., 216.)))
+            .with_children(|n| {
+                n.spawn((rounded(105., 4., 6., 22.), BackgroundColor(SIGNAL)));
+            });
+        for (field, top, size) in [(Field::Gear, 34., 62.), (Field::Velocity, 113., 39.)] {
+            g.spawn((
+                field,
+                rect(0., top, 216., size + 14.),
+                TextLayout::justify(Justify::Center),
+                label(font, "", size, WHITE),
+            ));
+        }
+        g.spawn((
+            Field::Rpm,
+            rect(0., 189., 216., 20.),
+            TextLayout::justify(Justify::Center),
+            label(font, "", 13., SIGNAL),
+        ));
+        pedals(g, 58., 112., 181., 46.);
+        for (name, top) in [("GEAR", 99.), ("KM/H", 160.)] {
+            g.spawn((
+                rect(0., top, 216., 20.),
+                TextLayout::justify(Justify::Center),
+                label(font, name, 13., MUTED),
+            ));
+        }
+    });
+}
+
+fn digital_cluster(
+    c: &mut Commands,
+    art: &Handle<Image>,
+    font: &Handle<Font>,
+    bold: &Handle<Font>,
+) {
+    c.spawn((
+        Hud,
+        RevGauge::Digital,
         graphic(art, [0., 0., 328., 168.]),
         Node {
             position_type: PositionType::Absolute,
@@ -63,15 +269,7 @@ fn cluster(c: &mut Commands, art: &Handle<Image>, font: &Handle<Font>, bold: &Ha
         },
     ))
     .with_children(|g| {
-        // Quarter-thousand RPM subdivisions align with the artwork's engraved scale.
-        for i in 0..32 {
-            g.spawn((
-                RevSegment(i),
-                rect(31. + i as f32 * 8.75, 22., 6.5, 15.),
-                UiTransform::from_rotation(Rot2::degrees(14.)),
-                BackgroundColor(MUTED),
-            ));
-        }
+        shift_lights(g);
         g.spawn((
             Field::Gear,
             rect(235., 43., 79., 72.),
@@ -90,26 +288,7 @@ fn cluster(c: &mut Commands, art: &Handle<Image>, font: &Handle<Font>, bold: &Ha
             TextLayout::justify(Justify::Center),
             label(font, "", 15., MUTED),
         ));
-        for (x, throttle, color) in [
-            (50., true, Color::srgb(0.32, 0.94, 0.67)),
-            (210., false, Color::srgb(1., 0.28, 0.18)),
-        ] {
-            g.spawn((
-                rect(x, 146., 97., 5.),
-                BackgroundColor(Color::srgba(0.68, 0.75, 0.83, 0.27)),
-            ))
-            .with_children(|track| {
-                track.spawn((
-                    Pedal(throttle),
-                    Node {
-                        height: percent(100),
-                        width: px(0),
-                        ..default()
-                    },
-                    BackgroundColor(color),
-                ));
-            });
-        }
+        pedals(g, 50., 210., 146., 97.);
     });
 }
 
@@ -123,7 +302,8 @@ pub(super) fn setup(
     let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
     let bold = assets.load("alpine/BarlowSemiCondensed-ExtraBoldItalic.ttf");
     let art = assets.load("alpine/hud.ktx2");
-    cluster(&mut c, &art, &font, &bold);
+    analog_cluster(&mut c, &font);
+    digital_cluster(&mut c, &art, &font, &bold);
     c.spawn((
         Hud,
         Node {
@@ -235,7 +415,8 @@ pub(super) fn update(
         (&Field, &mut Text, &mut TextColor, &mut Node),
         (Without<Pedal>, Without<Progress>),
     >,
-    mut segments: Query<(&RevSegment, &mut BackgroundColor)>,
+    mut needle: Single<(&mut UiTransform, &mut Visibility), With<Needle>>,
+    mut segments: Query<(&RevSegment, &mut Visibility), Without<Needle>>,
     mut pedals: Query<(&Pedal, &mut Node)>,
     mut progress: Single<&mut Node, (With<Progress>, Without<Pedal>)>,
 ) {
@@ -248,26 +429,29 @@ pub(super) fn update(
         .dynamics
         .as_ref()
         .map(|d| d.engine_omega * 60. / std::f64::consts::TAU);
+    if v.rev_gauge == RevGauge::Analog {
+        let (rotation, visible) = &mut *needle;
+        if let Some(value) = rpm {
+            rotation.rotation = Rot2::degrees(dial_angle(value));
+            **visible = Visibility::Inherited;
+        } else {
+            **visible = Visibility::Hidden;
+        }
+    }
     let fraction = if car.track.open_lane() {
         (station / LENGTH).clamp(0., 1.)
     } else {
         station.rem_euclid(LENGTH) / LENGTH
     };
     progress.width = px(295. * fraction as f32);
-    for (segment, mut bg) in &mut segments {
-        let color = if rpm.is_some_and(|v| v > f64::from(segment.0) * 250.) {
-            if segment.0 >= 24 {
-                Color::srgb(1., 0.26, 0.16)
-            } else if segment.0 >= 19 {
-                Color::srgb(1.0, 0.73, 0.20)
-            } else {
-                WHITE
-            }
+    for (segment, mut visible) in &mut segments {
+        let state = if rpm.is_some_and(|v| v > f64::from(segment.0)) {
+            Visibility::Inherited
         } else {
-            Color::srgba(0.69, 0.75, 0.78, 0.24)
+            Visibility::Hidden
         };
-        if bg.0 != color {
-            bg.0 = color;
+        if *visible != state {
+            *visible = state;
         }
     }
     for (pedal, mut node) in &mut pedals {
@@ -434,6 +618,15 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn needle_matches_dial_and_stops_at_the_end_marks() {
+        assert_eq!(dial_angle(-100.), -131.);
+        assert_eq!(dial_angle(0.), -131.);
+        assert_eq!(dial_angle(4000.), 0.);
+        assert_eq!(dial_angle(8000.), 131.);
+        assert_eq!(dial_angle(9200.), 131.);
+    }
+
     #[test]
     fn settling_on_grid_keeps_the_start_sector_until_the_car_moves() {
         let mut station = 0.;

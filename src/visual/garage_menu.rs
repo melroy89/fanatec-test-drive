@@ -153,6 +153,7 @@ fn row(
         Action::Key(KeyCode::F5) => Some("F5"),
         Action::Key(KeyCode::KeyR) => Some("R"),
         Action::Key(KeyCode::KeyS) => Some("S"),
+        Action::Key(KeyCode::KeyH) => Some("H"),
         Action::Key(KeyCode::KeyO) => Some("O"),
         Action::Key(KeyCode::KeyY) => Some("Y"),
         _ => None,
@@ -326,7 +327,6 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             (KeyCode::F3, "Controller"),
             (KeyCode::F4, "Driving mode"),
             (KeyCode::F5, "Binding profile"),
-            (KeyCode::KeyS, "Engine volume"),
         ] {
             row(c, &font, Some(Page::Drive), Action::Key(key), label);
         }
@@ -423,6 +423,13 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             row(c, &font, Some(Page::Response), Action::Key(key), label);
         }
         for (page, controls) in [
+            (
+                Page::Drive,
+                [
+                    (KeyCode::KeyS, "Engine volume"),
+                    (KeyCode::KeyH, "Rev gauge"),
+                ],
+            ),
             (
                 Page::Drive,
                 [(KeyCode::KeyO, "Rev LEDs"), (KeyCode::KeyY, "Gear display")],
@@ -816,6 +823,7 @@ pub(super) fn layout(
             Option<&Row>,
             Option<&ControlPair>,
             Option<&Hud>,
+            Option<&race_hud::RevGauge>,
             Option<&StatusPanel>,
         ),
         Or<(
@@ -838,11 +846,13 @@ pub(super) fn layout(
     if scale.0 != target_scale {
         scale.0 = target_scale;
     }
-    for (mut node, p, row, pair, h, status) in &mut nodes {
+    for (mut node, p, row, pair, h, gauge, status) in &mut nodes {
         let show = if p.is_some() {
             v.garage
         } else if h.is_some() || status.is_some() {
-            !v.garage && (!v.clean || (status.is_some() && session.armed))
+            !v.garage
+                && gauge.is_none_or(|g| *g == v.rev_gauge)
+                && (!v.clean || (status.is_some() && session.armed))
         } else if let Some(pair) = pair {
             menu.page == pair.0
         } else {
@@ -879,6 +889,7 @@ pub(super) fn labels(
             menu.page.title().to_uppercase()
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
+                KeyCode::KeyH => v.rev_gauge.label().into(),
                 KeyCode::KeyS => format!("{}%", v.engine_volume),
                 KeyCode::KeyR if s.opts.legacy_physics => "Legacy physics".into(),
                 KeyCode::F2 => set.value(*key).to_uppercase(),

@@ -33,6 +33,7 @@ struct FrameStats(Vec<f32>);
 pub(super) struct View {
     settings: Option<drive_settings::Settings>,
     engine_volume: u8,
+    rev_gauge: race_hud::RevGauge,
     paint: coachwork::Paint,
     camera_mode: cameras::Mode,
     paused_for_focus: bool,
@@ -100,6 +101,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     app.insert_resource(Instruments::new(&s));
     app.insert_resource(View {
         engine_volume: audio::volume(),
+        rev_gauge: race_hud::RevGauge::load(),
         paint: coachwork::Paint::load(),
         garage: s.opts.garage,
         inventory: inventory(&s),
@@ -605,6 +607,12 @@ fn controls(
             if let Err(e) = v.paint.choose(paint) {
                 v.setup_message = format!("Could not save paint: {e}");
             }
+        }
+        if menu.page == garage_menu::Page::Drive
+            && pressed(KeyCode::KeyH)
+            && let Err(e) = v.rev_gauge.toggle()
+        {
+            v.setup_message = format!("Could not save rev gauge: {e}");
         }
         if menu.page == garage_menu::Page::Drive && pressed(KeyCode::KeyS) {
             v.engine_volume = v.engine_volume.checked_sub(10).unwrap_or(100);
