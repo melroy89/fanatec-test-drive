@@ -13,6 +13,7 @@ mod tyres;
 use super::instruments::Instruments;
 use super::*;
 use bevy::prelude::*;
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::window::{PrimaryWindow, WindowPlugin};
 #[derive(Component)]
 struct Vehicle;
@@ -62,6 +63,28 @@ fn inventory(s: &Session) -> String {
         })
         .unwrap_or_else(|| "Wheel inventory unavailable".into())
 }
+
+const FRAME_PERIOD: Duration = Duration::from_nanos(16_666_667); // 60 Hz
+
+fn next_frame_deadline(target: Instant, now: Instant) -> Instant {
+    // Keep a fixed phase through small wake-up delays. After a stall, start
+    // a fresh interval rather than scheduling a burst of catch-up frames.
+    if now > target + FRAME_PERIOD / 4 {
+        now + FRAME_PERIOD
+    } else {
+        target + FRAME_PERIOD
+    }
+}
+
+fn pace_render(mut deadline: Local<Option<Instant>>) {
+    let now = Instant::now();
+    let target = deadline.unwrap_or(now);
+    if target > now {
+        std::thread::sleep(target - now);
+    }
+    *deadline = Some(next_frame_deadline(target, now));
+}
+
 pub fn run(s: Session) -> anyhow::Result<()> {
     let next = std::rc::Rc::new(std::cell::RefCell::new(None::<std::process::Command>));
     let root = std::env::current_exe()?.parent().unwrap().join("assets");
@@ -151,6 +174,9 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     coachwork::install(&mut app);
     cockpit::install(&mut app);
     audio::install(&mut app, &root);
+    // Pace after presentation, before Bevy sends the render timestamp to the app.
+    app.sub_app_mut(RenderApp)
+        .add_systems(Render, pace_render.after(RenderSystems::PostCleanup));
     let status = app.run();
     if let Some(e) = outcome.borrow_mut().take() {
         anyhow::bail!("{e}")
@@ -1095,6 +1121,20 @@ pub(super) fn graphic(sheet: &Handle<Image>, [x, y, w, h]: [f32; 4]) -> ImageNod
 #[cfg(test)]
 mod driving_view_tests {
     use super::*;
+    #[test]
+    fn render_deadlines_hold_phase_through_jitter_and_reset_after_stalls() {
+        let start = Instant::now();
+        let target = start + FRAME_PERIOD;
+        let next = target + FRAME_PERIOD;
+        assert_eq!(next_frame_deadline(target, start), next);
+        assert_eq!(
+            next_frame_deadline(target, target + Duration::from_millis(1)),
+            next
+        );
+        let late = target + Duration::from_millis(50);
+        assert_eq!(next_frame_deadline(target, late), late + FRAME_PERIOD);
+    }
+
     #[test]
     fn closing_last_window_saves_the_drive_in_the_exit_frame() {
         let path = std::env::temp_dir().join(format!("ftd-close-{}.ftd", std::process::id()));

@@ -143,7 +143,7 @@ Use `--out <directory>` for a session summary and graphical frame timings. Add `
 
 **Record performance** adds frame times, simulation timing and CPU/GPU readings to telemetry up to four times per second, even with the panel hidden. Hardware sensors refresh once per second. Unavailable readings are `null`.
 
-The graphical and headless runners share a 120 Hz simulation. To compare two runs, use fresh output directories. Omit `--distance` for a time-based plot.
+The graphical runner targets 60 FPS with VSync. The graphical and headless runners share a 120 Hz simulation. To compare two runs, use fresh output directories. Omit `--distance` for a time-based plot.
 
 ```sh
 ./fanatec-test-drive-headless run --headless --out baseline --record baseline.ftd --telemetry
