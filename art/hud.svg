@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2048" height="1536" viewBox="0 0 1024 768">
+  <defs>
+    <linearGradient id="glass" x2="0.9" y2="0.4">
+      <stop stop-color="#0a1119" stop-opacity=".76"/><stop offset="1" stop-color="#070b10" stop-opacity=".94"/>
+    </linearGradient>
+    <linearGradient id="badge" x1="0" x2="0.45" y2="1">
+      <stop stop-color="#ffdc36"/><stop offset="1" stop-color="#ffbc0a"/>
+    </linearGradient>
+    <linearGradient id="strip">
+      <stop stop-color="#070c11" stop-opacity=".94"/><stop offset=".76" stop-color="#101923" stop-opacity=".87"/><stop offset="1" stop-color="#17212c" stop-opacity=".65"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="#05080b" stop-opacity=".62"/><stop offset="0.6" stop-color="#06090d" stop-opacity=".47"/>
+      <stop offset="1" stop-color="#06090d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="garage">
+      <stop stop-color="#070c12" stop-opacity=".99"/><stop offset=".50" stop-color="#080f17" stop-opacity=".96"/><stop offset=".72" stop-color="#080e15" stop-opacity=".92"/>
+      <stop offset=".88" stop-color="#090e14" stop-opacity=".52"/><stop offset="1" stop-color="#080e15" stop-opacity="0"/>
+    </linearGradient>
+    <pattern id="twills" width="7" height="7" patternUnits="userSpaceOnUse" patternTransform="skewX(-31)">
+      <path d="M1 0v7" stroke="#92afbf" stroke-width="1" opacity=".11"/>
+    </pattern>
+    <g id="summit">
+      <path d="M0 128 110 0h44L44 128zM67 128l75-87 36 87h-40l-9-24-20 24z" fill="#ffca16"/>
+      <path d="m166 0 54 128h-29L149 20z" fill="#f3f6f7"/>
+    </g>
+    <style>
+      text {font-family:'Barlow Semi Condensed';font-weight:600;fill:#dce4ec}
+      .display {font-weight:800;font-style:italic;fill:#fafbfc}
+      .black {fill:#0a1119}
+      .muted {fill:#adb8c4}
+    </style>
+  </defs>
+  <!-- Dash, 328 x 168. -->
+  <path fill="url(#glass)" d="M21 0h307v143l-21 25H0V26z"/>
+  <path fill="url(#twills)" d="M21 0h307v40H9z"/>
+  <path d="M1 124V27L22 1h306" fill="none" stroke="#f8ffff" stroke-opacity=".23"/>
+  <path d="M327 117v25l-21 25h-25" stroke="#ccd4db" stroke-opacity=".32" fill="none"/>
+  <path d="M243 48h69v75h-89z" fill="url(#badge)"/>
+  <path d="M231 48h6l-20 75h-6zM224 48h2l-20 75h-2z" fill="#ffca16"/>
+  <path d="M16 132h296" stroke="#74869a" stroke-opacity=".48"/>
+  <path d="M164 139v19" stroke="#74869a" stroke-opacity=".52"/>
+  <text x="147" y="115" font-size="21" class="display">KM/H</text>
+  <text x="19" y="153" font-size="13">THR</text>
+  <text x="180" y="153" font-size="13">BRK</text>
+  <text x="260" y="117" class="black" font-size="12" letter-spacing="2">GEAR</text>
+  <g font-size="12" class="muted" text-anchor="middle">
+    <text x="31" y="17">0</text><text x="66" y="17">1</text><text x="101" y="17">2</text>
+    <text x="136" y="17">3</text><text x="171" y="17">4</text><text x="206" y="17">5</text>
+    <text x="241" y="17" style="fill:#ffb82a">6</text><text x="276" y="17" style="fill:#ff7760">7</text><text x="311" y="17" style="fill:#ff6650">8</text>
+  </g>
+  <!-- Lap timer and segment strip, 336 x 92. -->
+  <g transform="translate(0 184)">
+    <path d="M0 0h310l-13 51H0z" fill="url(#glass)"/>
+    <path d="M0 0h102L89 51H0z" fill="url(#badge)"/>
+    <path d="M106 0h3L96 51h-3z" fill="#ffca16"/>
+    <path d="M278 0h27l-13 51h-27z" fill="url(#twills)"/>
+    <path d="M313 0h8l-13 51h-8zM324 0h3l-13 51h-3z" fill="#ffca16"/>
+    <path d="M0 57h335l-9 34H0z" fill="url(#strip)"/>
+    <path d="M0 52h296" stroke="#a1adba" stroke-width="3"/>
+  </g>
+  <!-- Course shadow, player arrow and mountain insignia. -->
+  <ellipse cx="136" cy="425" rx="136" ry="136" fill="url(#halo)"/>
+  <g transform="translate(280 300)">
+    <path d="M21 1 39 40 21 32 3 40z" fill="#0b1014" stroke="#0a0c11" stroke-linejoin="round" stroke-width="3"/>
+    <path d="M21 6 36 37 21 29 6 37z" fill="#ffca16" stroke="#fff4b3" stroke-width="1.5" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(360 0)">
+    <use xlink:href="#summit"/>
+  </g>
+  <g transform="translate(360 144)">
+    <use xlink:href="#summit" transform="translate(0 8) scale(.5)"/>
+    <text x="131" y="69" class="display" font-size="79" letter-spacing="1">TEST DRIVE</text>
+  </g>
+  <path d="M362 261h28l-23 45h-28zM397 261h10l-23 45h-10zM414 261h5l-23 45h-5z" fill="#ffca16"/>
+  <!-- Garage full-height feathered backdrop. -->
+  <path d="M442 248h582v520H442z" fill="url(#garage)"/>
+  <path d="M442 248h458L662 768H442z" fill="#7092b3" opacity=".027"/>
+  <path d="M442 248h142L442 559z" fill="url(#twills)" opacity=".42"/>
+  <path d="M442 248v520" stroke="#ffca16" stroke-width="6"/>
+  <path d="M0 590h392l-20 72H0z" fill="url(#badge)"/>
+  <path d="M394 590h11l-20 72h-11z" fill="#ffca16"/>
+</svg>

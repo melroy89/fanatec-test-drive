@@ -246,7 +246,28 @@ pub fn rail_side(mid: f64) -> f64 {
     }
 }
 
-pub fn rail_mesh(track: Track, side: f64) -> RoadMesh {
+pub(crate) fn alpine_rails(track: Track, version: u32) -> bool {
+    track == Track::Circuit && version >= 9
+}
+
+pub(crate) fn rail_offsets(track: Track, version: u32) -> [f64; 2] {
+    if track == Track::Circuit && version >= 10 {
+        // Keep 45 cm of shoulder beyond the asphalt.
+        [5.95, 6.15]
+    } else if alpine_rails(track, version) {
+        [6.35, 6.55]
+    } else {
+        [7.5, 7.7]
+    }
+}
+
+pub fn rail_mesh(track: Track, side: f64, version: u32) -> RoadMesh {
+    let bottom = if track == Track::Circuit && version >= 10 {
+        0.09
+    } else {
+        0.35
+    };
+    let offsets = rail_offsets(track, version).map(|x| side * x);
     let step = LENGTH / STATIONS as f64;
     let mut verts = vec![];
     let mut tris = vec![];
@@ -255,8 +276,8 @@ pub fn rail_mesh(track: Track, side: f64) -> RoadMesh {
     };
     for n in 0..=STATIONS {
         let at = n as f64 * step;
-        for x in [side * 7.5, side * 7.7] {
-            for y in [0.35, 0.85] {
+        for x in offsets {
+            for y in [bottom, 0.85] {
                 verts.push(vertex(track, at, x, y));
             }
         }

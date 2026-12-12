@@ -63,12 +63,17 @@ pub fn fences(t: Track) -> Vec<Fence> {
     }
     spans
 }
-pub fn guardrail_posts(t: Track) -> impl Iterator<Item = Block> {
+pub fn guardrail_posts(t: Track, version: u32) -> impl Iterator<Item = Block> {
     (2..LENGTH as usize).step_by(4).filter_map(move |station| {
         let s = station as f64;
         let side = crate::geometry::rail_side(s);
         (side != 0.).then(|| Block {
-            center: vertex(t, s, side * 7.7, 0.40),
+            center: vertex(
+                t,
+                s,
+                side * crate::geometry::rail_offsets(t, version)[1],
+                0.40,
+            ),
             size: [0.13, 0.8, 0.13],
             yaw: -direction(t, s),
         })

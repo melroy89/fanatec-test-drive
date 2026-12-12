@@ -123,7 +123,7 @@ fn update_graphs(
     mut graphs: ResMut<Graphs>,
     queue: Res<RenderQueue>,
 ) {
-    if !session.opts.performance_panel || view.garage {
+    if !session.opts.performance_panel || view.garage || view.clean {
         graphs.visible_last_frame = false;
         return;
     }
@@ -241,7 +241,7 @@ fn refresh(
     mut columns: Query<(&DetailColumn, &Readings, &mut Text)>,
 ) {
     let frame = std::mem::take(&mut *timing);
-    let visible = session.opts.performance_panel && !view.garage;
+    let visible = session.opts.performance_panel && !view.garage && !view.clean;
     let recording = session.opts.telemetry
         && session.stream.is_some()
         && !session.opts.no_performance_telemetry

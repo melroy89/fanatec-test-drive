@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
 };
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -13,29 +13,14 @@ use std::{
     time::Duration,
 };
 
-fn user_dir(var: &str, fallback: &str) -> Option<PathBuf> {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(fallback)))
-        .map(|p| p.join("fanatec-test-drive"))
-}
-fn preference() -> Option<PathBuf> {
-    user_dir("XDG_CONFIG_HOME", ".config").map(|d| d.join("engine-volume"))
-}
 pub(super) fn volume() -> u8 {
-    preference()
-        .and_then(|p| std::fs::read_to_string(p).ok())
-        .and_then(|s| s.trim().parse::<u8>().ok())
+    super::preferences::read("engine-volume")
+        .and_then(|s| s.parse::<u8>().ok())
         .unwrap_or(90)
         .min(100)
 }
 pub(super) fn save_volume(value: u8) -> anyhow::Result<()> {
-    let path = preference().ok_or_else(|| anyhow::anyhow!("No configuration directory"))?;
-    std::fs::create_dir_all(path.parent().unwrap())?;
-    let temp = path.with_extension(format!("{}.tmp", std::process::id()));
-    std::fs::write(&temp, format!("{value}\n"))?;
-    std::fs::rename(temp, path)?;
-    Ok(())
+    super::preferences::write("engine-volume", value)
 }
 
 #[derive(Resource, Default)]
@@ -151,7 +136,7 @@ pub(super) fn install(app: &mut App, assets: &Path) {
     let dir = if bundled.is_dir() {
         bundled
     } else {
-        user_dir("XDG_DATA_HOME", ".local/share")
+        super::preferences::user_dir("XDG_DATA_HOME", ".local/share")
             .unwrap_or_default()
             .join("audio/procar")
     };
@@ -204,7 +189,15 @@ fn tyre_level(s: &Session, view: &View, generation: u16) -> u64 {
                 && !view.paused_for_focus
         })
         .map_or(0, |d| {
-            tyres::level(d, s.input, view.camera_mode == 1, generation)
+            tyres::level(
+                d,
+                s.input,
+                matches!(
+                    view.camera_mode,
+                    super::cameras::Mode::Bonnet | super::cameras::Mode::Cockpit
+                ),
+                generation,
+            )
         })
 }
 

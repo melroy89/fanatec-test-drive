@@ -8,7 +8,7 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 8;
+pub const GEOMETRY_VERSION: u32 = 11;
 // Recordings from the predictive cone-contact trial retain their original physics.
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
@@ -479,15 +479,32 @@ impl Simulator {
                 );
             }
         }
-        // A welded closed rail volume. The inner and outer walls both receive impacts.
+        // A welded rail mesh. The inner and outer walls both receive impacts.
         for side in [-1., 1.] {
-            let rail = geometry::rail_mesh(track, side);
+            let mut rail = geometry::rail_mesh(track, side, version);
+            // Mirroring the left rail reverses every face normal. Restore outward
+            // winding so internal-edge correction cannot pin the nose under the top.
+            if track == Track::Circuit && version >= 11 && side < 0. {
+                for triangle in &mut rail.triangles {
+                    triangle.swap(1, 2);
+                }
+            }
             let verts = rail.vertices.into_iter().map(Point3::from).collect();
             let tris = rail.triangles;
             colliders.insert(
                 ColliderBuilder::trimesh_with_flags(verts, tris, flags)
                     .unwrap()
-                    .friction(0.3)
+                    .friction(if geometry::alpine_rails(track, version) {
+                        0.1
+                    } else {
+                        0.3
+                    })
+                    // Use the steel friction directly instead of averaging with the chassis.
+                    .friction_combine_rule(if track == Track::Circuit && version >= 10 {
+                        CoefficientCombineRule::Min
+                    } else {
+                        CoefficientCombineRule::Average
+                    })
                     .user_data(GUARDRAIL)
                     .build(),
             );
@@ -505,7 +522,7 @@ impl Simulator {
             }
             let mut blocks = scenery::huts(track);
             let post_start = blocks.len();
-            blocks.extend(scenery::guardrail_posts(track));
+            blocks.extend(scenery::guardrail_posts(track, version));
             let posts = post_start..blocks.len();
             blocks.extend(scenery::bridge_supports(track));
             for fence in scenery::fences(track) {
@@ -719,7 +736,7 @@ impl Simulator {
         if let Some(station) = self.recovery_station.take() {
             car.s = station;
         }
-        let input = Input {
+        let mut input = Input {
             steer: input.steer.clamp(-1., 1.),
             gas: input.gas.clamp(0., 1.),
             brake: input.brake.clamp(0., 1.),
@@ -733,7 +750,22 @@ impl Simulator {
             }
             car.manual = true;
         }
-        if !car.manual && self.state.shift_seconds <= 0. {
+        // Change direction only once the chassis and driven wheels have stopped.
+        // A wheel may still be spinning freely after a nose-first impact.
+        if !car.manual && input.gas > 0. && input.reverse != (self.state.gear < 0) {
+            input.gas = 0.;
+            input.brake = 1.;
+            self.shift_request_ticks = 0;
+            if car.speed.abs() < 0.25
+                && self.state.shift_seconds <= 0.
+                && self.state.wheels[2..]
+                    .iter()
+                    .all(|w| w.omega.abs() * R < 0.5)
+            {
+                self.state.gear = if input.reverse { -1 } else { 1 };
+                self.state.shift_seconds = self.config.shift_duration();
+            }
+        } else if !car.manual && self.state.gear > 0 && self.state.shift_seconds <= 0. {
             // The engine can flare with the clutch open, and the driven wheels can
             // spin or lock. Road speed predicts coupled RPM in the selected gear.
             let shift_omega = if self.config.road_speed_shifts {
@@ -1755,6 +1787,149 @@ mod world_tests {
                 "chassis crossed garage shutters at {distance}"
             );
         }
+    }
+
+    #[test]
+    fn alpine_nose_first_impact_releases_in_reverse() {
+        let t = Track::Circuit;
+        let mut sim = Simulator::new(t, Config::default());
+        let mut car = Car::new(t);
+        let station = 336.65;
+        sim.recover(station);
+        let at = geometry::vertex(t, station, -3., spawn_height(t, station));
+        let heading = direction(t, station) - 1.78;
+        let body = &mut sim.bodies[sim.chassis];
+        body.set_position(
+            Pose::from_parts(
+                V::from(at).into(),
+                UnitQuaternion::from_axis_angle(&V::y_axis(), std::f64::consts::PI - heading),
+            ),
+            true,
+        );
+        body.set_linvel(V::new(-heading.sin(), 0., heading.cos()) * 6., true);
+        for _ in 0..240 {
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: 1.,
+                    steer: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(car.x < -3.5 && car.x > -5.5);
+        for _ in 0..240 {
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: 0.45,
+                    reverse: true,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(
+            car.x > -2. && car.speed < -1.,
+            "x={} speed={}",
+            car.x,
+            car.speed
+        );
+    }
+
+    #[test]
+    fn automatic_direction_change_brakes_before_reversing() {
+        let t = Track::Circuit;
+        let mut sim = Simulator::new(t, Config::default());
+        let mut car = Car::new(t);
+        let forward = Input {
+            gas: 0.6,
+            ..Default::default()
+        };
+        let reverse = Input {
+            reverse: true,
+            gas: 0.45,
+            ..Default::default()
+        };
+        for _ in 0..120 {
+            sim.tick(&mut car, forward);
+        }
+        assert!(car.speed > 1.);
+        sim.tick(&mut car, reverse);
+        assert!(sim.state.gear > 0);
+        for _ in 0..300 {
+            sim.tick(&mut car, reverse);
+        }
+        assert!(sim.state.gear == -1 && car.speed < -1.);
+        for _ in 0..420 {
+            sim.tick(&mut car, forward);
+        }
+        assert!(!car.manual && sim.state.gear > 0 && car.speed > 1.);
+    }
+
+    #[test]
+    fn alpine_car_restarts_after_braking_against_each_rail() {
+        let t = Track::Circuit;
+        for station in [55., 200., 320.] {
+            let side = geometry::rail_side(station);
+            let mut sim = Simulator::new(t, Config::default());
+            let mut car = Car::new(t);
+            sim.recover(station);
+            let offset = geometry::rail_offsets(t, GEOMETRY_VERSION)[0];
+            let at = geometry::vertex(t, station, side * (offset - 1.2), spawn_height(t, station));
+            sim.bodies[sim.chassis].set_translation(V::from(at), true);
+            let mut drive = |car: &mut Car, ticks, gas, steer, brake| {
+                for _ in 0..ticks {
+                    sim.tick(
+                        car,
+                        Input {
+                            gas,
+                            steer,
+                            brake,
+                            ..Default::default()
+                        },
+                    );
+                }
+            };
+            drive(&mut car, 200, 0.6, side, 0.);
+            drive(&mut car, 180, 0., 0., 1.);
+            assert!(car.speed.abs() < 0.1 && side * car.x > offset - 1.1);
+            let stopped = (car.s, car.x);
+            drive(&mut car, 240, 1., -side, 0.);
+            assert!(
+                car.s > stopped.0 + 1. && side * (stopped.1 - car.x) > 0.5,
+                "Failed to pull away at {station}: s={} x={}",
+                car.s,
+                car.x
+            );
+        }
+    }
+
+    #[test]
+    fn alpine_car_can_steer_off_left_rail() {
+        let t = Track::Circuit;
+        let mut sim = Simulator::new(t, Config::default());
+        let mut car = Car::new(t);
+        car.s = 55.;
+        sim.recover(car.s);
+        let at = geometry::vertex(t, car.s, -5.08, spawn_height(t, car.s));
+        let h = direction(t, car.s);
+        let body = &mut sim.bodies[sim.chassis];
+        body.set_translation(V::from(at), true);
+        body.set_linvel(
+            V::new(h.cos() - 4. * h.sin(), 0., h.sin() + 4. * h.cos()),
+            true,
+        );
+        for _ in 0..180 {
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: 0.45,
+                    steer: 0.35,
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(car.s > 58. && car.x > -5., "s={} x={}", car.s, car.x);
     }
 
     #[test]

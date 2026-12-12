@@ -2,64 +2,23 @@ use super::*;
 use drive_sim::scenery;
 use std::f32::consts::TAU;
 
-pub(super) fn trees(
-    c: &mut Commands,
-    meshes: &mut Assets<Mesh>,
-    mats: &mut Assets<StandardMaterial>,
-    assets: &AssetServer,
-    t: Track,
-) {
-    let crowns = [0, 1, 2].map(|mesh| {
-        assets.load(
-            GltfAssetLabel::Primitive { mesh, primitive: 0 }.from_asset("alpine/fir-crowns.glb"),
-        )
-    });
-    let trunk = meshes.add(Cone::new(1., 1.).mesh().resolution(10));
-    let bark = mats.add(StandardMaterial {
-        base_color_texture: Some(repeat(assets, "alpine/bark.ktx2", false)),
-        perceptual_roughness: 0.94,
-        ..default()
-    });
-    let foliage = mats.add(StandardMaterial {
-        base_color_texture: Some(assets.load("alpine/bough.ktx2")),
-        base_color: Color::srgb(0.80, 0.91, 0.78),
-        alpha_mode: AlphaMode::Mask(0.48),
-        perceptual_roughness: 0.96,
-        cull_mode: None,
-        double_sided: true,
-        ..default()
-    });
-    for tree in scenery::forest(t) {
-        let base = Vec3::from_array(tree.base.map(|v| v as f32));
-        let height = tree.height as f32;
-        let radius = tree.radius() as f32;
-        c.spawn((
-            Mesh3d(trunk.clone()),
-            MeshMaterial3d(bark.clone()),
-            Transform::from_translation(base + Vec3::Y * height * 0.5)
-                .with_scale(Vec3::new(radius, height, radius)),
-        ));
-        c.spawn((
-            Mesh3d(crowns[tree.variant].clone()),
-            MeshMaterial3d(foliage.clone()),
-            Transform::from_translation(base)
-                .with_scale(Vec3::splat(height))
-                .with_rotation(Quat::from_rotation_y(tree.yaw as f32)),
-        ));
-    }
-}
-
 pub(super) fn furniture(
     c: &mut Commands,
     meshes: &mut Assets<Mesh>,
     mats: &mut Assets<StandardMaterial>,
     assets: &AssetServer,
     t: Track,
+    version: u32,
 ) {
     let cube = meshes.add(Cuboid::default());
-    let concrete = mats.add(Color::srgb(0.62, 0.61, 0.57));
+    let concrete = mats.add(StandardMaterial {
+        base_color_texture: Some(repeat(assets, "surfaces/concrete.ktx2", false)),
+        base_color: Color::srgb(0.93, 0.98, 1.),
+        perceptual_roughness: 0.91,
+        ..default()
+    });
     let steel = mats.add(Color::srgb(0.31, 0.35, 0.37));
-    for post in scenery::guardrail_posts(t) {
+    for post in scenery::guardrail_posts(t, version) {
         c.spawn((
             Mesh3d(cube.clone()),
             MeshMaterial3d(steel.clone()),
@@ -122,4 +81,70 @@ pub(super) fn furniture(
                 .with_rotation(Quat::from_rotation_y(hut.yaw as f32)),
         ));
     }
+}
+
+// Folded steel uses the same four corners and end caps as the collision
+// volume. Both ridges touch the inner edge. The trough retreats by 65 mm.
+pub(super) fn rails(
+    c: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    mats: &mut Assets<StandardMaterial>,
+    t: Track,
+    version: u32,
+) {
+    let mut rail = Batch::default();
+    let metal = Vec3::new(0.39, 0.44, 0.48);
+    let folds = [
+        (0., 0.),
+        (0.038, 0.24),
+        (0.14, 0.),
+        (0.32, 0.),
+        (0.46, 0.325),
+        (0.54, 0.325),
+        (0.68, 0.),
+        (0.86, 0.),
+        (0.962, 0.24),
+        (1., 0.),
+    ];
+    for side in [-1., 1.] {
+        let src = geometry::rail_mesh(t, side, version);
+        for pair in src.triangles.chunks_exact(2) {
+            let [a, b, d] = pair[0];
+            let point = |i: u32| Vec3::from_array(src.vertices[i as usize].map(|v| v as f32));
+            let quad = [point(a), point(b), point(d), point(pair[1][1])];
+            if a % 4 == 0 && b == a + 1 && d == a + 4 {
+                let profile = |i, (v, depth): (f32, f32)| {
+                    point(i).lerp(point(i + 1), v) + (point(i + 2) - point(i)) * depth
+                };
+                for fold in folds.windows(2) {
+                    let [lo, hi] = [fold[0], fold[1]];
+                    let shade = 1. - (lo.1 + hi.1) * 0.56;
+                    rail.face(
+                        [
+                            profile(a, lo),
+                            profile(a, hi),
+                            profile(d, lo),
+                            profile(d, hi),
+                        ],
+                        metal * shade,
+                        [0., 0., 1., 1.],
+                    );
+                }
+            } else {
+                rail.face(quad, metal, [0., 0., 1., 1.]);
+            }
+        }
+    }
+    rail.spawn(
+        c,
+        meshes,
+        mats.add(StandardMaterial {
+            metallic: 0.72,
+            perceptual_roughness: 0.37,
+            cull_mode: None,
+            double_sided: true,
+            ..default()
+        }),
+        Transform::default(),
+    );
 }

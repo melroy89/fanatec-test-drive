@@ -36,7 +36,8 @@ impl Controls {
 }
 #[cfg(feature = "visual")]
 pub struct Settings {
-    track: Track,
+    pub track: Track,
+    pub road: physics::RoadCondition,
     controls: Controls,
     controller_label: String,
     pilot: bool,
@@ -356,6 +357,10 @@ impl Settings {
             has_rpm_leds,
             has_display,
             track: s.opts.track,
+            road: s
+                .simulation
+                .as_ref()
+                .map_or(s.opts.road_condition, |sim| sim.config.road),
             pilot: s.pilot,
             slot: s.opts.profile,
             rpm_leds: s.opts.rpm_leds.unwrap_or(true),
@@ -375,6 +380,16 @@ impl Settings {
     }
     pub fn mode(&mut self) {
         self.pilot = !self.pilot;
+    }
+    pub fn next_surface(&mut self) {
+        use physics::RoadCondition::*;
+        self.road = match self.road {
+            Dry => Wet,
+            Wet => Gravel,
+            Gravel => Snow,
+            Snow => Ice,
+            Ice => Dry,
+        };
     }
     pub fn slot(&mut self) {
         self.slot = self.slot % 3 + 1;
@@ -417,14 +432,8 @@ impl Settings {
             KeyCode::KeyY if !self.has_display => "Unavailable".into(),
             KeyCode::KeyO => if self.rpm_leds { "On" } else { "Off" }.into(),
             KeyCode::KeyY => if self.gear_display { "On" } else { "Off" }.into(),
-            KeyCode::F2 => match self.track {
-                Track::Circuit => "Alpine circuit",
-                Track::Handling => "Handling course",
-                Track::Proving => "Proving straight",
-                Track::Classic => "Classic circuit",
-                Track::ClubOval => "Club oval",
-            }
-            .into(),
+            KeyCode::F2 => instruments::course_name(self.track).to_string(),
+            KeyCode::KeyR => instruments::road_name(self.road).into(),
             KeyCode::F3 => self.controller_label.clone(),
             KeyCode::F4 => if self.pilot { "Autopilot" } else { "Manual" }.into(),
             _ => match self.slot {
@@ -476,13 +485,8 @@ impl Settings {
             .arg(s.opts.vehicle.to_possible_value().unwrap().get_name());
         cmd.arg("--differential")
             .arg(s.opts.differential.to_possible_value().unwrap().get_name());
-        cmd.arg("--road-condition").arg(
-            s.opts
-                .road_condition
-                .to_possible_value()
-                .unwrap()
-                .get_name(),
-        );
+        cmd.arg("--road-condition")
+            .arg(self.road.to_possible_value().unwrap().get_name());
         if s.opts.lead_car {
             cmd.arg("--lead-car");
         }
@@ -608,5 +612,28 @@ impl Settings {
             }
         }
         Ok(cmd)
+    }
+}
+
+#[cfg(all(test, feature = "visual"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surface_selection_applies_to_the_next_drive_only() {
+        let mut s = crate::session_tests::session(true, false);
+        s.opts.record = None;
+        s.opts.out = None;
+        let mut setup = Settings::new(&s);
+        for road in ["wet", "gravel", "snow", "ice", "dry"] {
+            setup.next_surface();
+            let command = setup.command(&s).unwrap();
+            let args: Vec<_> = command.get_args().collect();
+            assert!(
+                args.windows(2)
+                    .any(|p| p[0] == "--road-condition" && p[1] == road)
+            );
+            assert_eq!(s.road(), physics::RoadCondition::Dry);
+        }
     }
 }

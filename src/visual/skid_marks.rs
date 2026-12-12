@@ -4,7 +4,10 @@ use bevy::{
     asset::RenderAssetUsages, camera::visibility::NoFrustumCulling, light::NotShadowCaster,
     mesh::VertexAttributeValues, prelude::*, render::render_resource::PrimitiveTopology,
 };
-use drive_sim::{Car, Input, Surface, physics::WheelState};
+use drive_sim::{
+    Car, Input, Surface,
+    physics::{RoadCondition, WheelState},
+};
 
 const MAX_QUADS: usize = 2048;
 
@@ -13,19 +16,22 @@ struct Patch {
     centre: Vec3,
     normal: Vec3,
     edge: Option<[Vec3; 2]>,
+    tread: f32,
+}
+
+pub(super) fn slide_speed(w: &WheelState) -> f64 {
+    let speed = w.contact_vx.abs();
+    (w.longitudinal_slip * speed.max(2.)).hypot(w.slip_angle.tan() * speed.max(0.1))
 }
 
 impl Patch {
-    fn from_wheel(w: &WheelState, continuing: bool, launch: bool) -> Option<Self> {
+    fn from_wheel(w: &WheelState, continuing: bool, rolling: bool) -> Option<Self> {
         let [point, normal] = w.contact_patch?;
-        let speed = w.contact_vx.abs();
-        let slide =
-            (w.longitudinal_slip * speed.max(2.)).hypot(w.slip_angle.tan() * speed.max(0.1));
         // Hysteresis keeps a genuine breakaway visible as the tyre starts to hook up.
         let min_slide = if continuing { 0.8 } else { 1.8 };
         if !matches!(w.material, Some(Surface::Asphalt | Surface::Cobbles))
             || w.load < 700.
-            || (!launch && (w.grip_demand < 0.95 || slide < min_slide))
+            || (!rolling && (w.grip_demand < 0.95 || slide_speed(w) < min_slide))
         {
             return None;
         }
@@ -34,6 +40,7 @@ impl Patch {
             centre: Vec3::from_array(point.map(|x| x as f32)) + normal * 0.006,
             normal,
             edge: None,
+            tread: 0.,
         })
     }
 
@@ -68,6 +75,7 @@ impl Launch {
 #[derive(Resource)]
 struct Marks {
     launch: Launch,
+    road: RoadCondition,
     mesh: Handle<Mesh>,
     next: usize,
     last: [Option<Patch>; 4],
@@ -81,21 +89,38 @@ pub(super) fn install(app: &mut App) {
 
 fn setup(
     mut commands: Commands,
+    s: NonSend<Session>,
+    assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
     // Bevy uploads the asset at startup. The first segment replaces this invisible quad.
     let mut positions = Vec::with_capacity(MAX_QUADS * 6);
     positions.resize(6, [0.0_f32; 3]);
+    let mut uv = Vec::with_capacity(MAX_QUADS * 6);
+    uv.resize(6, [0.0_f32; 2]);
     let mesh = meshes.add(
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
         )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions),
+        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+        .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uv),
     );
+    let road = s.road();
     let material = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.035, 0.03, 0.028, 0.66),
+        base_color_texture: Some(crate::circuit_art::repeat(
+            &assets,
+            "surfaces/tread.ktx2",
+            false,
+        )),
+        base_color: match road {
+            RoadCondition::Dry => Color::srgba(0.035, 0.03, 0.028, 0.61),
+            RoadCondition::Wet => Color::srgba(0.063, 0.087, 0.11, 0.23),
+            RoadCondition::Snow => Color::srgba(0.22, 0.27, 0.31, 0.19),
+            RoadCondition::Gravel => Color::srgba(0.12, 0.084, 0.051, 0.15),
+            RoadCondition::Ice => Color::srgba(0.74, 0.88, 0.96, 0.09),
+        },
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         cull_mode: None,
@@ -109,6 +134,7 @@ fn setup(
     ));
     commands.insert_resource(Marks {
         launch: Launch::default(),
+        road,
         mesh,
         next: 0,
         last: [None; 4],
@@ -139,9 +165,10 @@ fn lay(
     marks.tick = Some(s.car.tick);
     let Some(state) = &s.car.dynamics else { return };
     let launch = marks.launch.active(&s.car, s.input);
+    let loose = matches!(marks.road, RoadCondition::Gravel | RoadCondition::Snow);
     for (i, w) in state.wheels.iter().enumerate() {
         let previous = marks.last[i];
-        let current = Patch::from_wheel(w, previous.is_some(), launch && i >= 2);
+        let current = Patch::from_wheel(w, previous.is_some(), loose || (launch && i >= 2));
         marks.last[i] = current;
         let (Some(a), Some(mut b)) = (previous, current) else {
             continue;
@@ -158,6 +185,9 @@ fn lay(
         let [al, ar] = a.edge.unwrap_or_else(|| a.edges(delta));
         let [bl, br] = b.edges(delta);
         b.edge = Some([bl, br]);
+        let start_v = a.tread;
+        let end_v = start_v + distance.sqrt() / 0.80;
+        b.tread = end_v.fract();
         marks.last[i] = Some(b);
         let mut mesh = meshes.get_mut(&marks.mesh).expect("skid mark mesh");
         let Some(VertexAttributeValues::Float32x3(positions)) =
@@ -171,6 +201,23 @@ fn lay(
             positions.extend(quad);
         } else {
             positions[start..start + 6].copy_from_slice(&quad);
+        }
+        let Some(VertexAttributeValues::Float32x2(uv)) = mesh.attribute_mut(Mesh::ATTRIBUTE_UV_0)
+        else {
+            unreachable!()
+        };
+        let tex = [
+            [0., start_v],
+            [1., start_v],
+            [0., end_v],
+            [1., start_v],
+            [1., end_v],
+            [0., end_v],
+        ];
+        if start == uv.len() {
+            uv.extend(tex);
+        } else {
+            uv[start..start + 6].copy_from_slice(&tex);
         }
         marks.next = (marks.next + 1) % MAX_QUADS;
     }

@@ -1,8 +1,14 @@
 mod audio;
+mod cameras;
+mod coachwork;
+mod cockpit;
 pub(crate) mod garage_menu;
+mod lighting;
 mod performance;
+mod preferences;
 mod race_hud;
 mod skid_marks;
+mod spray;
 mod tyres;
 use super::instruments::Instruments;
 use super::*;
@@ -17,7 +23,7 @@ struct WorldObject(usize, bool);
 #[derive(Component)]
 struct Hud;
 #[derive(Component)]
-struct Speed;
+struct StatusPanel;
 #[derive(Component)]
 struct Bar(usize);
 #[derive(Resource, Default)]
@@ -26,10 +32,11 @@ struct FrameStats(Vec<f32>);
 pub(super) struct View {
     settings: Option<drive_settings::Settings>,
     engine_volume: u8,
-    camera_mode: u8,
-    fixed_pose: Option<Transform>,
+    paint: coachwork::Paint,
+    camera_mode: cameras::Mode,
     paused_for_focus: bool,
     pub(super) engineering: bool,
+    pub(super) clean: bool,
     pub(super) garage: bool,
     inventory: String,
     wizard: Option<calibrate::Wizard>,
@@ -70,6 +77,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
     app.insert_resource(Instruments::new(&s));
     app.insert_resource(View {
         engine_volume: audio::volume(),
+        paint: coachwork::Paint::load(),
         garage: s.opts.garage,
         inventory: inventory(&s),
         settings: Some(drive_settings::Settings::new(&s)),
@@ -105,6 +113,9 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::setup,
             ),
         )
+        .add_plugins(MaterialPlugin::<circuit_art::Pavement>::default())
+        .add_plugins(MaterialPlugin::<circuit_art::Foliage>::default())
+        .add_plugins(MaterialPlugin::<lighting::Sky>::default())
         .add_plugins(performance::PerformancePlugin)
         .add_systems(FixedUpdate, drive)
         .add_systems(
@@ -113,9 +124,11 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::interact,
                 controls,
                 draw,
+                cameras::frame,
                 race_hud::update,
                 garage_menu::layout,
                 garage_menu::labels,
+                garage_menu::showroom::preview,
                 garage_menu::meters,
                 garage_menu::guide,
                 garage_menu::live_inputs,
@@ -134,6 +147,9 @@ pub fn run(s: Session) -> anyhow::Result<()> {
         )
         .add_systems(Last, close);
     skid_marks::install(&mut app);
+    spray::install(&mut app);
+    coachwork::install(&mut app);
+    cockpit::install(&mut app);
     audio::install(&mut app, &root);
     let status = app.run();
     if let Some(e) = outcome.borrow_mut().take() {
@@ -151,33 +167,56 @@ pub(super) fn pos(t: Track, s: f64, x: f64, y: f32) -> Vec3 {
     // In the chase view, forward is +Z and driver-right is -X.
     Vec3::new(-a as f32, y, b as f32)
 }
+// Legacy cars store unsigned forward gears. The live drivetrain also
+// reports neutral and reverse, which would otherwise both display as zero.
+fn displayed_gear(car: &Car) -> i8 {
+    car.dynamics.as_ref().map_or(car.gear as i8, |d| d.gear)
+}
+
+impl Session {
+    pub(crate) fn road(&self) -> physics::RoadCondition {
+        self.simulation
+            .as_ref()
+            .map(|sim| sim.config.road)
+            .unwrap_or_default()
+    }
+}
+
 fn setup(
     mut c: Commands,
     s: NonSend<Session>,
     assets: Res<AssetServer>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut mats: ResMut<Assets<StandardMaterial>>,
+    mut surfaces: ResMut<Assets<circuit_art::Pavement>>,
+    mut foliage: ResMut<Assets<circuit_art::Foliage>>,
+    mut skies: ResMut<Assets<lighting::Sky>>,
 ) {
     let mut cube = Mesh::from(Cuboid::default());
     cube.generate_tangents()
         .expect("cuboid has UVs and normals");
     let cube = meshes.add(cube);
     let t = s.car.track;
+    let road = s.road();
     circuit_art::course(
         &mut c,
         &mut meshes,
         &mut mats,
+        &mut surfaces,
         &assets,
         t,
         s.tape.geometry_version.unwrap_or(2),
+        road,
     );
     circuit_art::landscape(
         &mut c,
         &mut meshes,
         &mut mats,
+        &mut foliage,
         &assets,
         t,
         s.tape.geometry_version.unwrap_or(2),
+        road,
     );
     let mat = |m: &mut Assets<StandardMaterial>, rgb: [u8; 3]| {
         m.add(StandardMaterial {
@@ -197,19 +236,6 @@ fn setup(
                 .with_scale(size),
         ));
     };
-    let a = -direction(t, 0.) as f32;
-    for row in 0..2 {
-        for col in 0..20 {
-            if (row + col) % 2 == 0 {
-                block(
-                    pos(t, row as f64 * 0.45, col as f64 * 0.52 - 5., 0.0505),
-                    Vec3::new(0.52, 0.001, 0.45),
-                    a,
-                    &white,
-                )
-            }
-        }
-    }
     // Three, two and one stripe boards mark the approach to the braking sector.
     use drive_sim::geometry::{BOARD_SIZE, POST_SIZE, braking_boards};
     let vec3 = |a: [f64; 3]| Vec3::from_array(a.map(|v| v as f32));
@@ -228,24 +254,6 @@ fn setup(
                 angle,
                 &red,
             );
-        }
-    }
-    if t.open_lane() {
-        for col in 0..20 {
-            for row in 0..2 {
-                let m = if (col + row) % 2 == 0 { &white } else { &pine };
-                block(
-                    pos(
-                        t,
-                        LENGTH - 0.8 + row as f64 * 0.4,
-                        col as f64 * 0.53 - 5.,
-                        0.07,
-                    ),
-                    Vec3::new(0.53, 0.018, 0.4),
-                    0.,
-                    m,
-                );
-            }
         }
     }
     for n in 0..if t.has_slalom() { 14 } else { 0 } {
@@ -277,16 +285,16 @@ fn setup(
             ),
         ));
     }
-    c.insert_resource(GlobalAmbientLight {
-        color: Color::srgb(0.86, 0.92, 1.),
-        brightness: 135.,
-        ..default()
-    });
-    c.spawn((
-        Vehicle,
-        WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/concept.glb"))),
-        Transform::default(),
-    ));
+    let car = || {
+        (
+            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/concept.glb"))),
+            Transform::default(),
+            children![WorldAssetRoot(
+                assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/aero.glb"))
+            )],
+        )
+    };
+    c.spawn((Vehicle, car()));
     if s.ghost.is_some() {
         c.spawn((
             Ghost,
@@ -297,49 +305,12 @@ fn setup(
     if s.simulation.as_ref().is_some_and(|s| s.lead.is_some()) {
         c.spawn((
             WorldObject(s.simulation.as_ref().unwrap().cones.len(), true),
-            WorldAssetRoot(assets.load(GltfAssetLabel::Scene(0).from_asset("alpine/concept.glb"))),
-            Transform::default(),
+            car(),
         ));
     }
-    c.spawn((
-        DirectionalLight {
-            illuminance: 9200.,
-            color: Color::srgb(1., 0.94, 0.83),
-            shadow_maps_enabled: true,
-            ..default()
-        },
-        Transform::from_xyz(55., 44., 80.).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    let sky = assets.load("alpine/sky.ktx2");
-    c.spawn((
-        Camera3d::default(),
-        bevy::anti_alias::smaa::Smaa::default(),
-        bevy::anti_alias::contrast_adaptive_sharpening::ContrastAdaptiveSharpening {
-            sharpening_strength: 0.35,
-            ..default()
-        },
-        Msaa::Sample4,
-        bevy::light::Skybox {
-            image: Some(sky.clone()),
-            brightness: 1250.,
-            ..default()
-        },
-        GeneratedEnvironmentMapLight {
-            environment_map: sky,
-            intensity: 900.,
-            ..default()
-        },
-        DistanceFog {
-            color: Color::srgba(0.66, 0.73, 0.75, 0.46),
-            falloff: FogFalloff::Linear {
-                start: 80.,
-                end: 350.,
-            },
-            ..default()
-        },
-        Transform::default(),
-    ));
+    lighting::setup(&mut c, &assets, &mut meshes, &mut skies, road);
 }
+
 #[derive(Component)]
 struct WheelAnimation {
     owner: Option<usize>,
@@ -498,9 +469,14 @@ fn drive(
         return;
     }
     let key = |k| u8::from(keys.pressed(k)) as f64;
+    let reverse = keys.pressed(KeyCode::KeyS)
+        && !keys.pressed(KeyCode::ArrowUp)
+        && s.simulation.is_some()
+        && s.wheel.is_none();
     let i = Input {
+        reverse,
         steer: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
-        gas: key(KeyCode::ArrowUp),
+        gas: if reverse { 0.45 } else { key(KeyCode::ArrowUp) },
         brake: key(KeyCode::ArrowDown),
         handbrake: key(KeyCode::Space),
         ..Default::default()
@@ -557,6 +533,7 @@ fn controls(
         return;
     }
     if pressed(KeyCode::Backquote) {
+        v.clean = false;
         s.opts.performance_panel = !s.opts.performance_panel;
     }
     if v.garage && menu.page == garage_menu::Page::Data {
@@ -568,6 +545,7 @@ fn controls(
         }
     }
     if player_finished_lane(&s) {
+        v.clean = false;
         if pressed(KeyCode::Escape) || pressed(KeyCode::Enter) {
             exit.write(AppExit::Success);
         }
@@ -588,6 +566,13 @@ fn controls(
         }
     }
     if v.garage && v.wizard.is_none() && v.binding.is_none() {
+        if menu.page == garage_menu::Page::Drive && (pressed(KeyCode::KeyL) || menu.paint.is_some())
+        {
+            let paint = menu.paint.unwrap_or_else(|| v.paint.next());
+            if let Err(e) = v.paint.choose(paint) {
+                v.setup_message = format!("Could not save paint: {e}");
+            }
+        }
         if menu.page == garage_menu::Page::Drive && pressed(KeyCode::KeyS) {
             v.engine_volume = v.engine_volume.checked_sub(10).unwrap_or(100);
             if let Err(e) = audio::save_volume(v.engine_volume) {
@@ -596,6 +581,9 @@ fn controls(
         }
         if let Some(settings) = &mut v.settings {
             if menu.page == garage_menu::Page::Drive {
+                if pressed(KeyCode::KeyR) && !s.opts.legacy_physics {
+                    settings.next_surface();
+                }
                 if settings.has_rpm_leds && pressed(KeyCode::KeyO) {
                     settings.rpm_leds = !settings.rpm_leds;
                 }
@@ -794,7 +782,7 @@ fn controls(
             s.tape.changes.insert(tick, state);
         }
     }
-    if v.engineering && !v.garage {
+    if v.engineering && !v.garage && !v.clean {
         if pressed(KeyCode::KeyD) {
             instruments.by_distance = !instruments.by_distance;
         }
@@ -867,12 +855,15 @@ fn controls(
             s.opts.telemetry = !s.opts.telemetry;
         }
     }
+    if !v.garage && pressed(KeyCode::KeyV) {
+        v.clean = !v.clean;
+    }
     if !v.garage && pressed(KeyCode::Tab) {
+        v.clean = false;
         v.engineering = !v.engineering
     }
     if pressed(KeyCode::KeyC) {
-        v.camera_mode = (v.camera_mode + 1) % 3;
-        v.fixed_pose = None;
+        v.camera_mode = v.camera_mode.next();
     }
     let reset = pressed(KeyCode::KeyR) && !v.garage && s.replay.is_none();
     if reset && s.simulation.is_some() {
@@ -1027,15 +1018,10 @@ fn draw(
     mut bars: Query<(&Bar, &mut Node)>,
     time: Res<Time<Fixed>>,
     s: NonSend<Session>,
-    mut v: ResMut<View>,
+    v: Res<View>,
     mut actors: Query<
-        (
-            &mut Transform,
-            Option<&Vehicle>,
-            Option<&Ghost>,
-            Option<&Camera3d>,
-        ),
-        Or<(With<Vehicle>, With<Ghost>, With<Camera3d>)>,
+        (&mut Transform, Option<&Vehicle>, Option<&Ghost>),
+        Or<(With<Vehicle>, With<Ghost>)>,
     >,
 ) {
     if s.opts.out.is_some() && stats.0.len() < 500000 {
@@ -1044,7 +1030,7 @@ fn draw(
     for (bar, mut node) in &mut bars {
         let value = [(s.input.steer + 1.) / 2., s.input.gas, s.input.brake][bar.0];
         node.width = px((180. * value) as f32);
-        node.display = if v.engineering && !v.garage {
+        node.display = if v.engineering && !v.garage && !v.clean {
             Display::Flex
         } else {
             Display::None
@@ -1060,8 +1046,7 @@ fn draw(
     let (new_p, new_q) = car_pose(car);
     let p = old_p.lerp(new_p, alpha);
     let rotation = old_q.slerp(new_q, alpha);
-    let f = rotation * Vec3::Z;
-    for (mut tr, vehicle, ghost, camera) in &mut actors {
+    for (mut tr, vehicle, ghost) in &mut actors {
         if vehicle.is_some() {
             tr.translation = p;
             tr.rotation = rotation;
@@ -1082,35 +1067,16 @@ fn draw(
                 } * ((tr.translation.distance(p) - 1.4) / 1.8).clamp(0.001, 1.);
                 tr.rotation = gq
             }
-        } else if camera.is_some() {
-            if v.garage {
-                let side = f.cross(Vec3::Y);
-                let eye = p + f * 4.7 + side * 4.2 + Vec3::Y * 1.65;
-                *tr = Transform::from_translation(eye)
-                    .looking_at(p + side * 1.6 + Vec3::Y * 0.72, Vec3::Y);
-                continue;
-            }
-            if v.camera_mode == 2 {
-                let frozen = *v.fixed_pose.get_or_insert_with(|| {
-                    Transform::from_translation(p - f * 12. + Vec3::Y * 8.)
-                        .looking_at(p + f * 10., Vec3::Y)
-                });
-                *tr = frozen;
-                continue;
-            }
-            // Keep the chase horizon level over kerbs while the chassis follows the suspension.
-            let f = if v.camera_mode == 0 {
-                Vec3::new(f.x, 0., f.z).normalize_or(Vec3::Z)
-            } else {
-                f
-            };
-            let eye = if v.camera_mode == 1 {
-                p + f * 0.53 + Vec3::Y * 1.25
-            } else {
-                p - f * 7.3 + Vec3::Y * 2.10
-            };
-            *tr = Transform::from_translation(eye).looking_at(p + f * 16. + Vec3::Y * 0.65, Vec3::Y)
         }
+    }
+}
+
+/// Logical coordinates inside art/hud.svg. The shipped texture is rendered at 2x.
+pub(super) fn graphic(sheet: &Handle<Image>, [x, y, w, h]: [f32; 4]) -> ImageNode {
+    ImageNode {
+        image_mode: bevy::ui::widget::NodeImageMode::Stretch,
+        rect: Some(Rect::new(2. * x, 2. * y, 2. * (x + w), 2. * (y + h))),
+        ..ImageNode::new(sheet.clone())
     }
 }
 

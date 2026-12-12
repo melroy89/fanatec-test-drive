@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2048" height="1024" viewBox="0 0 2048 1024">
+  <!-- Trackside sign sheet. Use the two bundled Barlow Semi Condensed faces. -->
+  <defs>
+    <linearGradient id="carbon" x2="0.14" y2="1">
+      <stop stop-color="#172635"/>
+      <stop offset="1" stop-color="#091119"/>
+    </linearGradient>
+    <pattern id="ribs" width="22" height="22" patternUnits="userSpaceOnUse" patternTransform="skewX(-31)">
+      <path d="M1 0v22" stroke="#92afbf" stroke-width="2" opacity=".18"/>
+    </pattern>
+    <g id="summit">
+      <path d="M0 128 110 0h44L44 128zM67 128l75-87 36 87h-40l-9-24-20 24z" fill="#ffca16"/>
+      <path d="m166 0 54 128h-29L149 20z" fill="#f3f6f7"/>
+    </g>
+    <g id="flashes" fill="#ffca16">
+      <path d="M0 0h115L29 168H0zM140 0h37L91 168H54zM196 0h14l-86 168h-14z"/>
+    </g>
+    <g id="chevron"><path d="M0 0h101l93 128-93 128H0l93-128z"/></g>
+    <style>
+    text {font-family:'Barlow Semi Condensed';font-weight:800;font-style:italic;fill:#f4f7f8}
+    .wide {font-weight:600;font-style:normal;letter-spacing:7px}
+    .amber {fill:#ffca16}
+    .black {fill:#091119}
+    </style>
+  </defs>
+  <rect width="2048" height="1024" fill="url(#carbon)"/>
+  <rect width="2048" height="256" fill="url(#ribs)"/>
+  <g transform="translate(0 0)">
+    <use xlink:href="#flashes" transform="scale(1.45 1.53)"/>
+    <use xlink:href="#flashes" transform="translate(2048 256) scale(-1.45 -1.53)"/>
+    <use xlink:href="#summit" transform="translate(345 55) scale(1.12)"/>
+    <text x="634" y="194" font-size="192" letter-spacing="3">ALPINE</text>
+    <path d="m1232 53-30 143" stroke="#738599" stroke-width="5"/>
+    <text x="1273" y="113" class="wide amber" font-size="76">TEST</text>
+    <text x="1259" y="194" class="wide" font-size="85">CIRCUIT</text>
+  </g>
+  <g transform="translate(0 256)">
+    <use xlink:href="#summit" transform="translate(74 60) scale(1.07)"/>
+    <text x="340" y="200" font-size="210">ALPINE</text>
+    <rect x="1024" width="1024" height="256" fill="#ffca16"/>
+    <g fill="#0c1921">
+      <use xlink:href="#chevron" x="1054"/><use xlink:href="#chevron" x="1310"/>
+      <use xlink:href="#chevron" x="1566"/><use xlink:href="#chevron" x="1822"/>
+    </g>
+  </g>
+  <g transform="translate(0 512)">
+    <rect width="1024" height="256" fill="#ffca16"/>
+    <text x="92" y="192" class="black" font-size="184">TEST DRIVE</text>
+    <rect x="1024" width="1024" height="256" fill="url(#ribs)"/>
+    <text x="1104" y="189" font-size="182">PIT LANE</text>
+    <path d="M1780 111h120l-47-48h56l67 66-67 66h-56l47-48h-120z" fill="#ffca16"/>
+  </g>
+  <g transform="translate(0 768)">
+    <rect width="1024" height="256" fill="url(#ribs)"/>
+    <use xlink:href="#summit" transform="translate(57 63)"/>
+    <text x="348" y="115" font-size="88" class="wide">CIRCUIT</text>
+    <text x="348" y="203" font-size="88" class="wide amber">OPERATIONS</text>
+    <use xlink:href="#summit" transform="translate(1110 28) scale(1.55)"/>
+    <rect x="1536" width="512" height="256" fill="#121c28"/>
+    <path d="M1580 107h319l-62-61h74l84 82-84 82h-74l62-61h-319z" fill="#ffca16"/>
+  </g>
+</svg>

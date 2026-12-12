@@ -2,7 +2,7 @@
 
 Drive a Linux time trial with a Fanatec wheel or a keyboard. Record a lap, race your ghost, or try a different circuit from the garage.
 
-![Approaching the first Alpine sweeper with the FPS and frame-time graphs open](docs/alpine-circuit.jpg)
+![Chase view from the Alpine starting grid](docs/alpine-circuit.jpg)
 
 ## Start driving
 
@@ -20,13 +20,13 @@ Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
 Open the garage and press **K** to calibrate steering, throttle and brake. Follow the prompts and press **Enter** to capture each position. Press **P** to bind your shift paddles. The game saves these settings to the active wheel profile.
 
-![Garage wheel setup with live pedal meters](docs/wheel-garage.jpg)
-
-On **Wheel**, check the pedal meters and invert any pedal that reads backwards. On **Response**, lower **Full brake at** if you want full braking with less pressure. On **Drive**, choose a course or controller and press **F6** to start.
+On **Wheel**, check the [live pedal meters](docs/wheel-garage.jpg) and invert any pedal that reads backwards. On [**Response**](docs/game-response.jpg), lower **Full brake at** if you want full braking with less pressure. On **Drive**, choose a course or controller and press **F6** to start.
 
 ## Choose a course
 
-Press **G** to open the garage, **F2** to cycle through the courses in the order below, and **F6** to start driving.
+Press **G** to open the garage. On **Drive**, use **F2** to change course and **R** to choose road conditions. **F6** starts a new session with those choices. **G** resumes the existing session with its current course and conditions.
+
+![Garage with the course map, paint colours and car preview](docs/garage.jpg)
 
 | Course | Layout | `--track` value |
 | --- | --- | --- |
@@ -54,10 +54,12 @@ Recordings and ghosts from the retired Original course require an older build.
 | Control | Action |
 | --- | --- |
 | ↑ / ↓ | Apply throttle / brake with the keyboard |
+| S (hold) | Brake to a stop, then reverse with automatic keyboard controls. Hold ↑ to stop and drive forward again. |
 | ← / → | Steer left / right with the keyboard |
 | Space (hold) | Apply the keyboard handbrake |
 | Bound paddles | Shift down / up and take over from automatic shifting |
-| C | Cycle chase, bonnet and fixed cameras |
+| C | Cycle chase, bonnet, cockpit and trackside cameras |
+| V | Hide or restore the driving HUD. The armed force-feedback indicator stays visible |
 | Backquote (grave accent) | Show or hide the performance panel |
 | Tab | Show or hide the telemetry graph |
 | H / D | With telemetry open, cycle the signal / switch between the last 10 seconds and 100 metres |
@@ -76,6 +78,9 @@ Recordings and ghosts from the retired Original course require an older build.
 | --- | --- | --- |
 | Any | Tab / G | Cycle garage pages / return to the current drive |
 | Drive | F2 / F3 | Cycle course / controller |
+| Drive | R | Cycle dry, wet, gravel, snow and ice for the next drive with current physics |
+| Drive | L or paint swatch | Change the car colour immediately and remember it for future drives |
+| Any | Drag over the car / scroll / right-click | Rotate the view / zoom / reset the camera |
 | Drive | F4 / F5 | Switch manual driving and autopilot / select the next binding profile |
 | Drive | S | Lower engine volume by 10 percentage points. At 0% the engine is muted. Press again for 100%. |
 | Drive | O / Y | Toggle supported rev LEDs / gear display for the next drive |

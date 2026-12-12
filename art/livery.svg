@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="512" viewBox="0 0 1024 512">
+  <defs>
+    <g id="summit">
+      <path d="M0 128 110 0h44L44 128zM67 128l75-87 36 87h-40l-9-24-20 24z" fill="#ffca16"/>
+      <path d="m166 0 54 128h-29L149 20z" fill="#f3f6f7"/>
+    </g>
+    <pattern id="weave" width="16" height="16" patternUnits="userSpaceOnUse" patternTransform="skewX(-35)">
+      <path d="M0 0h8v8H0zM8 8h8v8H8z" fill="#283139"/>
+    </pattern>
+    <style>
+      text {font-family:'Barlow Semi Condensed';font-weight:800;font-style:italic;fill:#f4f7f8}
+      .small {font-weight:600;font-style:normal;letter-spacing:6px}
+      .amber {fill:#ffca16}
+    </style>
+  </defs>
+  <rect width="1024" height="512" fill="#11161b"/>
+  <rect width="1024" height="512" fill="url(#weave)" opacity=".55"/>
+  <path d="M0 0h384v512H0z" fill="#080d12"/>
+  <path d="M0 0h384v99H0z" fill="#ffca16"/>
+  <path d="M24 74 61 30h15L39 74zM46 74l26-30 12 30H70l-3-8-7 8zM80 30l19 44h-9L74 37z" fill="#11161b"/>
+  <text x="118" y="69" font-size="53" style="fill:#11161b">TEST DRIVE</text>
+  <text x="36" y="394" font-size="382" letter-spacing="-8">01</text>
+  <text x="42" y="473" class="small" font-size="46">ALPINE GT</text>
+  <use xlink:href="#summit" transform="translate(485 46) scale(2)"/>
+  <text x="471" y="468" font-size="148" letter-spacing="8">ALPINE</text>
+  <path d="M415 364h15l-29 102h-15zM998 364h15l-29 102h-15z" fill="#ffca16"/>
+</svg>

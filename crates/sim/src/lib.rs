@@ -324,6 +324,8 @@ pub struct Input {
     pub gas: f64,
     pub brake: f64,
     pub shift: i8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverse: bool,
     #[serde(default, skip_serializing_if = "zero")]
     pub clutch: f64,
     #[serde(default, skip_serializing_if = "zero")]
