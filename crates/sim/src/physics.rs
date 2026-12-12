@@ -8,7 +8,7 @@ use rapier3d_f64::{
 };
 use serde::{Deserialize, Serialize};
 pub const PHYSICS_VERSION: u32 = 2;
-pub const GEOMETRY_VERSION: u32 = 11;
+pub const GEOMETRY_VERSION: u32 = 12;
 // Recordings from the predictive cone-contact trial retain their original physics.
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
@@ -487,6 +487,14 @@ impl Simulator {
             if track == Track::Circuit && version >= 11 && side < 0. {
                 for triangle in &mut rail.triangles {
                     triangle.swap(1, 2);
+                }
+            }
+            // Keep the upper edge above the body during a glancing strike.
+            // Otherwise a rolling chassis can ride onto the horizontal cap,
+            // turning the next lateral impact into an upward impulse.
+            if track == Track::Circuit && version >= 12 {
+                for pair in rail.vertices.chunks_exact_mut(2) {
+                    pair[1][1] = 1.50;
                 }
             }
             let verts = rail.vertices.into_iter().map(Point3::from).collect();
@@ -1787,6 +1795,53 @@ mod world_tests {
                 "chassis crossed garage shutters at {distance}"
             );
         }
+    }
+
+    #[test]
+    fn alpine_fast_glancing_impact_stays_upright() {
+        let t = Track::Circuit;
+        let mut sim = Simulator::new(t, Config::default());
+        // Approximate the 91 km/h approach to the first left rail with
+        // right steering already applied and the rear sliding out.
+        let mut car = Car::new(t);
+        car.s = 28.89;
+        car.speed = 25.4;
+        let body = &mut sim.bodies[sim.chassis];
+        body.set_position(
+            Pose::from_parts(
+                V::new(4.496, 0.715, 31.319).into(),
+                UnitQuaternion::from_axis_angle(&V::y_axis(), std::f64::consts::PI + 0.060),
+            ),
+            true,
+        );
+        body.set_linvel(V::new(0.956, 0., 25.39), true);
+        body.set_angvel(V::new(-0.04, -1.278, -0.163), true);
+        sim.state.gear = 2;
+        sim.state.engine_omega = 700.;
+        for w in &mut sim.state.wheels {
+            w.omega = car.speed / R;
+        }
+        let mut height: f64 = 0.;
+        let mut up: f64 = 1.;
+        for tick in 0..370 {
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: 1.,
+                    steer: if tick < 62 { 1. } else { 0. },
+                    ..Default::default()
+                },
+            );
+            height = height.max(sim.state.position[1]);
+            up = up.min(
+                sim.bodies[sim.chassis]
+                    .rotation()
+                    .transform_vector(&V::y())
+                    .y,
+            );
+        }
+        assert!(height < 1.2 && up > 0.7, "height={height} up={up}");
+        assert!(car.s > 80. && car.x.abs() < 5.5);
     }
 
     #[test]
