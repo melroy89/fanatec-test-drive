@@ -8,16 +8,21 @@ const SIGNAL: Color = garage_menu::ACCENT;
 
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum RevGauge {
-    #[default]
     Digital,
+    #[default]
     Analog,
 }
 
 impl RevGauge {
     pub fn load() -> Self {
-        match preferences::read("rev-gauge").as_deref() {
+        Self::from_preference(preferences::read("rev-gauge").as_deref())
+    }
+
+    fn from_preference(saved: Option<&str>) -> Self {
+        match saved {
+            Some("Digital") => Self::Digital,
             Some("Analog") => Self::Analog,
-            _ => Self::Digital,
+            _ => Self::default(),
         }
     }
 
@@ -626,6 +631,14 @@ pub(super) fn update(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rev_gauge_defaults_to_analog_and_respects_saved_choices() {
+        assert!(RevGauge::from_preference(None) == RevGauge::Analog);
+        for gauge in [RevGauge::Digital, RevGauge::Analog] {
+            assert!(RevGauge::from_preference(Some(gauge.label())) == gauge);
+        }
+    }
+
     #[test]
     fn needle_matches_dial_and_stops_at_the_end_marks() {
         assert_eq!(dial_angle(-100.), -131.);

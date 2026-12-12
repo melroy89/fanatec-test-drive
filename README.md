@@ -82,7 +82,7 @@ Recordings and ghosts from the retired Original course require an older build.
 | Drive | L or paint swatch | Change the car colour immediately and remember it for future drives |
 | Any | Drag over the car / scroll / right-click | Rotate the view / zoom / reset the camera |
 | Drive | F4 / F5 | Switch manual driving and autopilot / select the next binding profile |
-| Drive | H | Switch between the analog RPM dial and digital shift LEDs. Speed and gear stay numeric. The choice is saved. |
+| Drive | H | Switch between the analog RPM dial (default) and digital shift LEDs. Speed and gear stay numeric. The choice is saved. |
 | Drive | S | Lower engine volume by 10 percentage points. At 0% the engine is muted. Press again for 100%. |
 | Drive | O / Y | Toggle supported rev LEDs / gear display for the next drive |
 | Any | F6 | Save the current drive and start the selected setup |
