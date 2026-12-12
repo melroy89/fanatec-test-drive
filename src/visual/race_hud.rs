@@ -70,40 +70,48 @@ fn rounded(x: f32, y: f32, width: f32, height: f32) -> Node {
 }
 
 fn shift_lights(g: &mut ChildSpawnerCommands) {
-    // Two recessed lenses per 1,000 RPM division on the printed scale.
+    // Keep every layer on the strip's centreline, even at fractional HUD scales.
+    const HEIGHT: f32 = 18.;
     g.spawn((
-        rounded(28., 21., 286., 18.),
+        bevy::ui::LayoutConfig {
+            use_rounding: false,
+        },
+        rounded(28., 21., 286., HEIGHT),
         BackgroundColor(Color::srgb(0.018, 0.028, 0.042)),
-    ));
-    for i in 0..16 {
-        let x = 31. + (i as f32 + 0.5) * 17.5;
-        let tint = match i {
-            0..=7 => Color::srgb(0.04, 1., 0.55),
-            8..=11 => Color::srgb(1., 0.67, 0.06),
-            _ => Color::srgb(1., 0.1, 0.18),
-        };
-        g.spawn((
-            rounded(x - 6., 24., 12., 12.),
-            BackgroundColor(tint.with_alpha(0.2)),
-        ));
-        g.spawn((
-            RevSegment(i * 500),
-            Visibility::Hidden,
-            rounded(x - 11., 19., 22., 22.),
-            BackgroundColor(tint.with_alpha(0.07)),
-        ))
-        .with_children(|led| {
-            led.spawn((
-                rounded(3., 3., 16., 16.),
-                BackgroundColor(tint.with_alpha(0.21)),
-            ));
-            led.spawn((rounded(5., 5., 12., 12.), BackgroundColor(tint)));
-            led.spawn((
-                rounded(8., 8., 6., 6.),
-                BackgroundColor(WHITE.with_alpha(0.85)),
-            ));
-        });
-    }
+    ))
+    .with_children(|strip| {
+        for i in 0..16 {
+            // Two lenses per 1,000 RPM division, with a 3 px inset at each end.
+            let x = 3. + (i as f32 + 0.5) * 17.5;
+            let lens =
+                |radius: f32| rounded(x - radius, HEIGHT / 2. - radius, 2. * radius, 2. * radius);
+            let tint = match i {
+                0..=7 => Color::srgb(0.04, 1., 0.55),
+                8..=11 => Color::srgb(1., 0.67, 0.06),
+                _ => Color::srgb(1., 0.1, 0.18),
+            };
+            strip.spawn((lens(6.), BackgroundColor(tint.with_alpha(0.2))));
+            strip
+                .spawn((
+                    RevSegment(i * 500),
+                    Visibility::Hidden,
+                    lens(11.),
+                    BackgroundColor(tint.with_alpha(0.07)),
+                ))
+                .with_children(|led| {
+                    for (radius, color) in [
+                        (8., tint.with_alpha(0.21)),
+                        (6., tint),
+                        (3., WHITE.with_alpha(0.85)),
+                    ] {
+                        led.spawn((
+                            rounded(11. - radius, 11. - radius, 2. * radius, 2. * radius),
+                            BackgroundColor(color),
+                        ));
+                    }
+                });
+        }
+    });
 }
 #[derive(Component)]
 pub(super) struct Pedal(bool);
