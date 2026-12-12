@@ -13,7 +13,7 @@ pub const GEOMETRY_VERSION: u32 = 12;
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
 const GUARDRAIL: u128 = 1;
-pub const PARAMETER_VERSION: u32 = 7;
+pub const PARAMETER_VERSION: u32 = 8;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
@@ -120,6 +120,8 @@ pub struct Config {
     pub coordinated_shifts: bool,
     #[serde(default)]
     pub firm_shifts: bool,
+    #[serde(default)]
+    pub adaptive_shifts: bool,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
 }
@@ -129,7 +131,8 @@ impl Config {
     }
     pub fn parameter_version(self) -> u32 {
         match self.rear_grip {
-            _ if self.firm_shifts => PARAMETER_VERSION,
+            _ if self.adaptive_shifts => PARAMETER_VERSION,
+            _ if self.firm_shifts => 7,
             _ if self.coordinated_shifts => 6,
             RearGrip::Plus20 => 5,
             _ if self.road_speed_shifts => 4,
@@ -150,6 +153,7 @@ impl Default for Config {
             road_speed_shifts: true,
             coordinated_shifts: true,
             firm_shifts: false,
+            adaptive_shifts: true,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -782,12 +786,26 @@ impl Simulator {
                 self.state.engine_omega
             };
             let rpm = shift_omega * 60. / std::f64::consts::TAU;
-            let (upshift, downshift) = if self.config.road_speed_shifts {
+            let (upshift, downshift) = if self.config.adaptive_shifts {
+                // Keep the post-shift road RPM above the full-load downshift
+                // threshold, even if the driver reapplies throttle immediately.
+                // Near the limiter, allow an earlier shift only once the road
+                // speed can support it. Wheelspin alone must not select a gear.
+                let engine_rpm = self.state.engine_omega * 60. / std::f64::consts::TAU;
+                let flare = ((engine_rpm - 5800.) / 600.).clamp(0., 1.);
+                let up = (3500. + 1300. * input.gas).min(4800. - 1000. * flare);
+                (up, 1450. + 700. * input.gas)
+            } else if self.config.road_speed_shifts {
                 (2700. + 3500. * input.gas, 1300. + 1900. * input.gas)
             } else {
                 (6200., 1800.)
             };
-            let request: i8 = if rpm > upshift && self.state.gear < 6 {
+            // Lifting to corner or braking should not request a taller gear.
+            let accelerating = input.gas > 0.02 && input.brake < 0.05 && input.clutch < 0.05;
+            let request: i8 = if rpm > upshift
+                && self.state.gear < 6
+                && (!self.config.adaptive_shifts || accelerating)
+            {
                 1
             } else if rpm < downshift && self.state.gear > 1 {
                 -1
@@ -1315,6 +1333,51 @@ mod tests {
             assert_eq!(sim.state.gear, expected);
         }
     }
+    #[test]
+    fn second_gear_upshifts_under_load_without_hunting_on_lift() {
+        let (mut sim, mut car) = setup();
+        sim.state.gear = 2;
+        // A brief flare from wheelspin is insufficient. Sustained high revs
+        // at 70 km/h should select third without waiting for a throttle lift.
+        for tick in 0..240 {
+            car.speed = 70. / 3.6;
+            sim.state.engine_omega =
+                if tick < 30 { 6800. } else { 3600. } * std::f64::consts::TAU / 60.;
+            let gas = if (30..100).contains(&tick) { 0. } else { 1. };
+            sim.tick(
+                &mut car,
+                Input {
+                    gas,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(sim.state.gear, if tick < 29 { 2 } else { 3 });
+        }
+    }
+
+    #[test]
+    fn recorded_shift_schedule_keeps_previous_thresholds() {
+        let mut recorded = serde_json::to_value(Config::default()).unwrap();
+        recorded.as_object_mut().unwrap().remove("adaptive_shifts");
+        let config: Config = serde_json::from_value(recorded).unwrap();
+        assert_eq!(config.parameter_version(), 6);
+        let mut sim = Simulator::new(Track::Proving, config);
+        let mut car = Car::new(Track::Proving);
+        sim.state.gear = 2;
+        for _ in 0..60 {
+            car.speed = 70. / 3.6;
+            sim.state.engine_omega = 6800. * std::f64::consts::TAU / 60.;
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        assert_eq!(sim.state.gear, 2);
+    }
+
     #[test]
     fn rejected_paddle_requests_keep_drive_engaged() {
         for (gear, shift, speed) in [(6, 1, 25.), (2, -1, 40.), (0, -1, 8.)] {
