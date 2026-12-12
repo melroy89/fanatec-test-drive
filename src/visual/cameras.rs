@@ -96,7 +96,36 @@ impl Orbit {
 pub(super) struct Rig {
     orbit: Orbit,
     fixed: Option<Transform>,
-    heading: Option<Vec3>,
+    chase: Option<Chase>,
+}
+
+struct Chase {
+    height: f32,
+    heading: Vec3,
+    aim: Vec3,
+    speed: f32,
+}
+
+impl Chase {
+    fn follow(&mut self, p: Vec3, flat: Vec3, speed: f32, dt: f32) -> Transform {
+        // Keep horizontal position locked to the car. Filter suspension travel
+        // equally at the eye and target so bumps cannot pitch the horizon.
+        let blend = |rate: f32| 1. - (-rate * dt).exp();
+        self.height += (p.y - self.height) * blend(8.);
+        self.speed += (speed - self.speed) * blend(5.);
+        // Let the view lead the boom slightly without passing raw yaw jitter
+        // through to the look target. Turn through spins without snapping.
+        let turn = |from: Vec3, rate: f32| {
+            let angle = from.cross(flat).y.atan2(from.dot(flat));
+            Quat::from_rotation_y(angle * blend(rate)) * from
+        };
+        self.heading = turn(self.heading, 12.).normalize_or(flat);
+        self.aim = turn(self.aim, 22.).normalize_or(flat);
+        let centre = Vec3::new(p.x, self.height, p.z);
+        let eye = centre - self.heading * (6.85 + self.speed * 0.38) + Vec3::Y * 2.03;
+        Transform::from_translation(eye)
+            .looking_at(centre + self.aim * 7. + Vec3::Y * 0.74, Vec3::Y)
+    }
 }
 
 pub(super) fn frame(
@@ -123,7 +152,7 @@ pub(super) fn frame(
         rig.fixed = None;
     }
     if view.garage || session.recovered || view.camera_mode != Mode::Chase {
-        rig.heading = None;
+        rig.chase = None;
     }
     if view.garage {
         rig.orbit.inspect(&window, &mouse, &scroll);
@@ -136,20 +165,15 @@ pub(super) fn frame(
     rig.orbit.drag = None;
     *pose = match view.camera_mode {
         Mode::Chase => {
-            lens.fov = (43.5 + 6. * speed).to_radians();
-            // The camera damps yaw alone. Following position directly keeps
-            // the bumper in frame through abrupt stops or a recovery.
-            let previous = rig.heading.unwrap_or(flat);
-            let behind = if previous.dot(flat) > 0.65 {
-                previous
-                    .lerp(flat, 1. - (-12. * time.delta_secs()).exp())
-                    .normalize_or(flat)
-            } else {
-                flat
-            };
-            rig.heading = Some(behind);
-            let eye = p - behind * (6.85 + speed * 0.38) + Vec3::Y * 2.03;
-            Transform::from_translation(eye).looking_at(p + flat * 7. + Vec3::Y * 0.74, Vec3::Y)
+            let chase = rig.chase.get_or_insert(Chase {
+                height: p.y,
+                heading: flat,
+                aim: flat,
+                speed,
+            });
+            let pose = chase.follow(p, flat, speed, time.delta_secs());
+            lens.fov = (43.5 + 6. * chase.speed).to_radians();
+            pose
         }
         Mode::Bonnet => {
             lens.fov = (49. + 4. * speed).to_radians();
@@ -170,4 +194,33 @@ pub(super) fn frame(
             })
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chase_filters_bumps_and_yaw_without_lagging_behind_the_car() {
+        for hz in [30, 60, 120] {
+            let mut chase = Chase {
+                height: 0.,
+                heading: Vec3::Z,
+                aim: Vec3::Z,
+                speed: 0.,
+            };
+            let mut pose = Transform::default();
+            for frame in 1..=hz / 10 {
+                let p = Vec3::new(0., 0.1, 20. * frame as f32 / hz as f32);
+                pose = chase.follow(p, Vec3::X, 1., 1. / hz as f32);
+                if frame == 1 {
+                    assert!(chase.height < 0.025 && chase.aim.z > 0.);
+                }
+            }
+            assert!((pose.translation.y - 2.08507).abs() < 0.0001);
+            let centre = pose.translation + chase.heading * (6.85 + chase.speed * 0.38);
+            assert!((centre.z - 2.).abs() < 0.0001);
+            assert!((chase.speed - 0.39347).abs() < 0.0001);
+        }
+    }
 }

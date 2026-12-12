@@ -13,7 +13,7 @@ pub const GEOMETRY_VERSION: u32 = 12;
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
 const GUARDRAIL: u128 = 1;
-pub const PARAMETER_VERSION: u32 = 11;
+pub const PARAMETER_VERSION: u32 = 14;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
@@ -138,16 +138,40 @@ pub struct Config {
     pub coupled_wheels: bool,
     #[serde(default)]
     pub cornering_abs: bool,
+    #[serde(default)]
+    pub balanced_tyres: bool,
+    #[serde(default)]
+    pub cold_dry_grip: bool,
+    #[serde(default)]
+    pub lower_sport_com: bool,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
 }
 impl Config {
+    fn dry_pavement(self, surface: Surface) -> bool {
+        self.road == RoadCondition::Dry
+            && matches!(surface, Surface::Asphalt | Surface::Cobbles | Surface::Kerb)
+    }
+
+    fn temperature_factor(self, surface: Surface, tread_c: f64) -> f64 {
+        // At 20 °C retain 96% of peak grip on dry pavement, on both axles.
+        let loss = if self.cold_dry_grip && self.dry_pavement(surface) && tread_c < 70. {
+            0.000016
+        } else {
+            0.00004
+        };
+        (1. - loss * (tread_c - 70.).powi(2)).clamp(0.7, 1.)
+    }
+
     fn shift_duration(self) -> f64 {
         if self.firm_shifts { 0.225 } else { 0.18 }
     }
     pub fn parameter_version(self) -> u32 {
         match self.rear_grip {
-            _ if self.cornering_abs => PARAMETER_VERSION,
+            _ if self.lower_sport_com => PARAMETER_VERSION,
+            _ if self.cold_dry_grip => 13,
+            _ if self.balanced_tyres => 12,
+            _ if self.cornering_abs => 11,
             _ if self.coupled_wheels => 10,
             _ if self.anti_lock_brakes => 9,
             _ if self.adaptive_shifts => 8,
@@ -176,6 +200,9 @@ impl Default for Config {
             anti_lock_brakes: true,
             coupled_wheels: true,
             cornering_abs: true,
+            balanced_tyres: true,
+            cold_dry_grip: true,
+            lower_sport_com: true,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -387,6 +414,7 @@ fn insert_chassis(
     colliders: &mut ColliderSet,
     pose: Pose,
     mass: f64,
+    com_y: f64,
 ) -> (RigidBodyHandle, ColliderHandle) {
     let body = bodies.insert(
         RigidBodyBuilder::dynamic()
@@ -407,7 +435,7 @@ fn insert_chassis(
     let collider = colliders.insert_with_parent(
         ColliderBuilder::compound(vec![(Pose::identity(), shape)])
             .mass_properties(MassProperties::new(
-                Point3::origin(),
+                Point3::new(0., com_y, 0.),
                 mass - UNSPRUNG_MASS,
                 V::new(1900., 1900., 600.) * ((mass - UNSPRUNG_MASS) / 1040.),
             ))
@@ -623,7 +651,7 @@ impl Simulator {
             );
             let parameters = Parameters::for_vehicle(Vehicle::Touring);
             let (body, collider) =
-                insert_chassis(&mut bodies, &mut colliders, pose, parameters.mass);
+                insert_chassis(&mut bodies, &mut colliders, pose, parameters.mass, 0.);
             VehicleContext {
                 body,
                 collider,
@@ -640,8 +668,14 @@ impl Simulator {
                 std::f64::consts::PI - direction(track, 0.),
             ),
         );
+        // Lower the Sport mass centre without moving the hull or suspension hardpoints.
+        let com_y = if config.lower_sport_com && config.vehicle == Vehicle::Sport {
+            -0.12
+        } else {
+            0.
+        };
         let (chassis, chassis_collider) =
-            insert_chassis(&mut bodies, &mut colliders, pose, parameters.mass);
+            insert_chassis(&mut bodies, &mut colliders, pose, parameters.mass, com_y);
         let mut queries = QueryPipeline::new();
         queries.update(&colliders);
         let mut this = Self {
@@ -1005,7 +1039,7 @@ impl Simulator {
                         RoadCondition::Ice => 0.17,
                     };
                     mu *= (1. - 0.08 * (tire_support / p.preload - 1.)).clamp(0.65, 1.15);
-                    mu *= (1. - 0.00004 * (w.tread_c - 70.).powi(2)).clamp(0.7, 1.);
+                    mu *= self.config.temperature_factor(mat, w.tread_c);
                     let limit = mu * tire_support;
                     // Staggered setup increases rear lateral capacity on the combined-slip ellipse.
                     let lateral_capacity = if n >= 2 {
@@ -1018,6 +1052,15 @@ impl Simulator {
                     } else {
                         1.0
                     };
+                    // Preserve the rear stability margin and soften the drop
+                    // in lateral grip at the asphalt-to-cobble transition.
+                    let lateral_capacity =
+                        if self.config.balanced_tyres && self.config.dry_pavement(mat) {
+                            let surface_factor = if mat == Surface::Cobbles { 1.16 } else { 1. };
+                            lateral_capacity * surface_factor * if n < 2 { 1.09 } else { 1.11 }
+                        } else {
+                            lateral_capacity
+                        };
                     let magnitude = fx.hypot(fy / lateral_capacity);
                     w.grip_demand = magnitude / limit.max(1.);
                     if magnitude > limit && magnitude > 0. {
@@ -1302,7 +1345,15 @@ impl Simulator {
                         let corner = (w.slip_angle.abs() / 0.12).clamp(0., 1.);
                         0.085 - 0.069 * corner
                     } else if self.config.cornering_abs {
-                        0.04 + 0.02 * (input.steer.abs() / 0.35).min(1.)
+                        let target = 0.04 + 0.02 * (input.steer.abs() / 0.35).min(1.);
+                        // Release some rear brake pressure as lateral slip
+                        // builds instead of asking the sliding tyre for more.
+                        if self.config.balanced_tyres {
+                            let slide = ((w.slip_angle.abs() - 0.085) / 0.07).clamp(0., 1.);
+                            target * (1. - 0.8 * slide)
+                        } else {
+                            target
+                        }
                     } else if n < 2 {
                         0.085 - 0.04 * input.steer.abs()
                     } else {
@@ -1449,8 +1500,53 @@ mod tests {
     }
 
     #[test]
+    fn cold_grip_change_is_limited_to_dry_pavement() {
+        let config = Config::default();
+        let old = Config {
+            cold_dry_grip: false,
+            ..config
+        };
+        for mat in [Surface::Asphalt, Surface::Cobbles, Surface::Kerb] {
+            assert_eq!(config.temperature_factor(mat, 20.), 0.96);
+            assert_eq!(old.temperature_factor(mat, 20.), 0.90);
+            for temp in [70., 100.] {
+                assert_eq!(
+                    config.temperature_factor(mat, temp),
+                    old.temperature_factor(mat, temp)
+                );
+            }
+        }
+        for mat in [Surface::Ice, Surface::Grass, Surface::Object] {
+            assert_eq!(config.temperature_factor(mat, 20.), 0.90);
+        }
+        for road in [
+            RoadCondition::Wet,
+            RoadCondition::Gravel,
+            RoadCondition::Snow,
+            RoadCondition::Ice,
+        ] {
+            assert_eq!(
+                Config { road, ..config }.temperature_factor(Surface::Asphalt, 20.),
+                0.90
+            );
+        }
+    }
+
+    #[test]
     fn recorded_shift_schedule_keeps_previous_thresholds() {
         let mut recorded = serde_json::to_value(Config::default()).unwrap();
+        recorded.as_object_mut().unwrap().remove("lower_sport_com");
+        let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(previous.parameter_version(), 13);
+        assert!(!previous.lower_sport_com);
+        recorded.as_object_mut().unwrap().remove("cold_dry_grip");
+        let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(previous.parameter_version(), 12);
+        assert!(!previous.cold_dry_grip);
+        recorded.as_object_mut().unwrap().remove("balanced_tyres");
+        let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(previous.parameter_version(), 11);
+        assert!(!previous.balanced_tyres);
         recorded.as_object_mut().unwrap().remove("cornering_abs");
         let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
         assert_eq!(previous.parameter_version(), 10);
@@ -1839,6 +1935,59 @@ mod qualification {
     }
 
     #[test]
+    fn dry_alpine_cobbles_hold_the_line_without_rear_breakaway() {
+        let t = Track::Circuit;
+        // Approximate the recorded right-hand bend entry with the car
+        // already moving outwards at 1.27 m/s. Hold right, lift, then brake.
+        let mut sim = Simulator::new(t, Config::default());
+        let mut car = Car::new(t);
+        car.s = 121.6;
+        car.speed = 71. / 3.6;
+        sim.recover(car.s);
+        let b = &mut sim.bodies[sim.chassis];
+        let at = geometry::vertex(t, car.s, -1.65, spawn_height(t, car.s));
+        b.set_translation(V::from(at), true);
+        b.set_linvel(
+            tf::world_direction(b.position(), V::new(car.speed, 1.27, 0.)),
+            true,
+        );
+        b.set_angvel(-V::y() * 0.38, true);
+        sim.state.gear = 3;
+        sim.state.engine_omega = car.speed / R * gear_ratio(3);
+        for w in &mut sim.state.wheels {
+            w.omega = car.speed / R;
+        }
+        let mut peak = 0f64;
+        for tick in 0..220 {
+            let brake = if (157..211).contains(&tick) { 1. } else { 0. };
+            let steer = keyboard_steer(1., car.speed, brake);
+            sim.tick(
+                &mut car,
+                Input {
+                    gas: if tick < 120 { 1. } else { 0. },
+                    steer,
+                    brake,
+                    ..Default::default()
+                },
+            );
+            for w in &sim.state.wheels[2..] {
+                peak = peak.max(w.slip_angle.abs());
+            }
+        }
+        assert!(
+            car.x.abs() < 5. && car.yaw.abs() < 0.15,
+            "x={} yaw={}",
+            car.x,
+            car.yaw
+        );
+        assert!(
+            peak.to_degrees() < 10.,
+            "rear slip {} degrees",
+            peak.to_degrees()
+        );
+    }
+
+    #[test]
     fn full_braking_preserves_steering_and_stopping_distance() {
         let speed = 80. / 3.6;
         for (steer, coupled_wheels) in [(-1., true), (0., true), (1., true), (0., false)] {
@@ -2107,22 +2256,40 @@ mod world_tests {
 
     #[test]
     fn alpine_fast_glancing_impact_stays_upright() {
+        let (car, _) = alpine_glancing_impact(25.4, 0.060, V::new(0.956, 0., 25.39), 1.);
+        assert!(car.s > 80. && car.x.abs() < 5.5);
+    }
+
+    #[test]
+    fn alpine_keyboard_correction_at_70_kmh_stays_upright() {
+        let speed = 70. / 3.6;
+        let angle = 2f64.to_radians();
+        let (car, up) = alpine_glancing_impact(
+            speed,
+            angle,
+            V::new(speed * angle.sin(), 0., speed * angle.cos()),
+            keyboard_steer(1., speed, 0.),
+        );
+        assert!(car.s > 80. && up > 0.95, "s={} up={up}", car.s);
+    }
+
+    fn alpine_glancing_impact(speed: f64, angle: f64, velocity: V, steer: f64) -> (Car, f64) {
         let t = Track::Circuit;
         let mut sim = Simulator::new(t, Config::default());
-        // Approximate the 91 km/h approach to the first left rail with
+        // Approximate the approach to the first left rail with
         // right steering already applied and the rear sliding out.
         let mut car = Car::new(t);
         car.s = 28.89;
-        car.speed = 25.4;
+        car.speed = speed;
         let body = &mut sim.bodies[sim.chassis];
         body.set_position(
             Pose::from_parts(
                 V::new(4.496, 0.715, 31.319).into(),
-                UnitQuaternion::from_axis_angle(&V::y_axis(), std::f64::consts::PI + 0.060),
+                UnitQuaternion::from_axis_angle(&V::y_axis(), std::f64::consts::PI + angle),
             ),
             true,
         );
-        body.set_linvel(V::new(0.956, 0., 25.39), true);
+        body.set_linvel(velocity, true);
         body.set_angvel(V::new(-0.04, -1.278, -0.163), true);
         sim.state.gear = 2;
         sim.state.engine_omega = 700.;
@@ -2136,7 +2303,7 @@ mod world_tests {
                 &mut car,
                 Input {
                     gas: 1.,
-                    steer: if tick < 62 { 1. } else { 0. },
+                    steer: if tick < 62 { steer } else { 0. },
                     ..Default::default()
                 },
             );
@@ -2149,7 +2316,7 @@ mod world_tests {
             );
         }
         assert!(height < 1.2 && up > 0.7, "height={height} up={up}");
-        assert!(car.s > 80. && car.x.abs() < 5.5);
+        (car, up)
     }
 
     #[test]

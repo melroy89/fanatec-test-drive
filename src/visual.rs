@@ -145,7 +145,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 instruments::update_map,
             ),
         )
-        .add_systems(Last, close);
+        .add_plugins(install_close);
     skid_marks::install(&mut app);
     spray::install(&mut app);
     coachwork::install(&mut app);
@@ -936,6 +936,11 @@ fn controls(
         exit.write(AppExit::Success);
     }
 }
+fn install_close(app: &mut App) {
+    // WindowPlugin can emit AppExit in Last, after an unordered save has already run.
+    app.add_systems(Last, close.in_set(bevy::app::OnAppExitSystems));
+}
+
 fn close(
     mut msgs: MessageReader<AppExit>,
     mut s: NonSendMut<Session>,
@@ -1090,6 +1095,32 @@ pub(super) fn graphic(sheet: &Handle<Image>, [x, y, w, h]: [f32; 4]) -> ImageNod
 #[cfg(test)]
 mod driving_view_tests {
     use super::*;
+    #[test]
+    fn closing_last_window_saves_the_drive_in_the_exit_frame() {
+        let path = std::env::temp_dir().join(format!("ftd-close-{}.ftd", std::process::id()));
+        let mut session = crate::session_tests::session(false, false);
+        session.opts.record = Some(path.clone());
+        session.step(Input::default()).unwrap();
+        let mut app = App::new();
+        app.insert_non_send(session)
+            .insert_non_send(std::rc::Rc::new(std::cell::RefCell::new(None::<String>)))
+            .init_resource::<FrameStats>()
+            .add_plugins(WindowPlugin {
+                primary_window: None,
+                ..default()
+            })
+            .add_plugins(install_close);
+        let window = app.world_mut().spawn(Window::default()).id();
+        app.update();
+        assert!(app.should_exit().is_none());
+        app.world_mut().despawn(window);
+        app.update();
+        assert!(app.should_exit().is_some());
+        let tape: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        fs::remove_file(path).unwrap();
+        assert_eq!(tape["inputs"].as_array().unwrap().len(), 1);
+    }
+
     #[test]
     fn wheel_focus_pauses_and_resumes_without_opening_the_garage() {
         let mut s = crate::session_tests::session(false, false);

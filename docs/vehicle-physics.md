@@ -10,7 +10,7 @@ Geometry revision 5 adds solid tree trunks and guardrail posts, plus marshal she
 
 | Quantity | Convention |
 | --- | --- |
-| Vehicle frame | Right-handed ISO: +X forward, +Y left, +Z up; origin at the sprung chassis centre of mass. Metres, kilograms, seconds and radians internally. |
+| Vehicle frame | Right-handed ISO: +X forward, +Y left, +Z up; origin at the chassis reference point. Metres, kilograms, seconds and radians internally. |
 | Engine and Bevy frame | Right-handed, +X right, +Y up, −Z nominal forward. The adapter is `C(x,y,z) = (−y,z,−x)`; its inverse is `Cᵀ(X,Y,Z) = (−Z,−X,Y)`. |
 | Positions | `transforms::world_point` applies the basis change and chassis pose, including translation. |
 | Directions, forces, free torques | `transforms::world_direction` changes basis and applies chassis rotation, without translation. A rotation changes basis as `C R Cᵀ`. |
@@ -141,9 +141,26 @@ gears. Intervention ramps in from 2 to 5 m/s and from 10% to 30% driven slip.
 These thresholds are simulation tuning choices. The model has no measured
 tyre curves or individual suspension linkage geometry for a specific production car.
 
-New drives use set 11. Front ABS uses each tyre’s lateral slip angle to reserve
+Set 11 adds cornering ABS. Front ABS uses each tyre’s lateral slip angle to reserve
 grip for steering. Rear braking slip can rise from 4% to 6% during a turn.
 Arrow keys retain full low-speed steering and request a smaller angle at speed
 to reduce scrub. Braking allows a tighter turn. The game records the resulting
 steering command, so replay does not apply the adjustment twice. Steering wheel
 input retains its calibrated range.
+
+New drives use set 14. The Sport chassis centre of mass sits 0.12 m below
+the chassis origin to reduce the roll moment during sharp corrections.
+Ride height, suspension mounts, hull geometry and the Touring car are unchanged.
+
+Set 13 adjusts cold grip. Below 70 °C on dry asphalt, kerbs and cobbles, both
+axles retain more grip for turning, braking and acceleration. At 20 °C the
+temperature multiplier rises from 0.90 to 0.96. Ice patches, grass, other
+road conditions and the hot tyre curve retain the previous calibration.
+
+In set 12, on dry asphalt, kerbs and cobbles the lateral force
+limits rise by 9% at the front and 11% at the rear relative to set 11. Dry
+cobbles apply an additional 1.16 multiplier, retaining about 85% of asphalt
+lateral capacity at equal load and temperature. Longitudinal limits are
+unchanged. Across road conditions, rear ABS progressively lowers the braking
+slip target when that tyre's lateral slip angle rises from 0.085 to 0.155 rad.
+These values are handling calibration choices, not measurements of a specific tyre.
