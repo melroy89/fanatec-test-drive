@@ -1,5 +1,6 @@
 mod report;
 mod steering_feedback;
+mod telemetry;
 use drive_sim as sim;
 use drive_wheel::{calibrate, device, garage, usb};
 #[cfg(feature = "visual")]
@@ -18,7 +19,6 @@ use serde::{Deserialize, Serialize};
 use sim::*;
 use std::{
     fs,
-    io::Write,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -415,8 +415,7 @@ struct Session {
     paddle_down: [bool; 2],
     aux: Option<garage::Aux>,
     hash: blake3::Hasher,
-    stream: Option<fs::File>,
-    telemetry_line: Vec<u8>,
+    stream: Option<telemetry::Recorder>,
     #[cfg(feature = "visual")]
     performance_sample: Option<serde_json::Value>,
     calls: u64,
@@ -633,7 +632,9 @@ impl Session {
         let stream = if let Some(p) = &opts.out {
             fs::create_dir_all(p)?;
             if opts.telemetry {
-                Some(fs::File::create(p.join("telemetry.jsonl"))?)
+                Some(telemetry::Recorder::new(fs::File::create(
+                    p.join("telemetry.jsonl"),
+                )?)?)
             } else {
                 None
             }
@@ -811,7 +812,6 @@ impl Session {
             aux,
             hash: blake3::Hasher::new(),
             stream,
-            telemetry_line: Vec::new(),
             #[cfg(feature = "visual")]
             performance_sample: None,
             calls: 0,
@@ -1411,11 +1411,7 @@ impl Session {
                 }
                 frame
             };
-            // Keep each tick immediately readable without a file write per JSON token.
-            self.telemetry_line.clear();
-            serde_json::to_writer(&mut self.telemetry_line, &frame)?;
-            self.telemetry_line.push(b'\n');
-            f.write_all(&self.telemetry_line)?;
+            f.record(&frame)?;
         }
         self.done = (self.opts.track.open_lane()
             && self.opts.scenario == Scenario::Lap
@@ -1486,6 +1482,11 @@ impl Session {
             if let Err(e) = a.restore() {
                 self.detail += &format!("; accessory restoration failed: {e}");
             }
+        }
+        if let Some(stream) = self.stream.take()
+            && let Err(e) = stream.finish()
+        {
+            self.detail += &format!("; telemetry failed: {e}");
         }
         if let Some(p) = &self.opts.record {
             let samples = self.tape.inputs.len() as u64;

@@ -877,6 +877,7 @@ fn controls(
                 .create_new(true)
                 .write(true)
                 .open(dir.join("telemetry.jsonl"))
+                .and_then(telemetry::Recorder::new)
             {
                 Ok(f) => {
                     s.stream = Some(f);

@@ -141,6 +141,8 @@ Driving uses feedback revision 8 and a damper by default. Gear changes produce a
 
 Use `--out <directory>` for a session summary and graphical frame timings. Add `--telemetry` for per-tick data in `telemetry.jsonl`. From the garage, **Data** lets you select channels and start logging. New sessions default to `$XDG_STATE_HOME/fanatec-test-drive` (usually `~/.local/state/fanatec-test-drive`).
 
+Telemetry writes run in the background. The queue holds one second of samples. If it fills, the simulation waits for the writer to catch up to preserve every sample. Normal exit drains pending writes before saving the summary.
+
 **Record performance** adds frame times, simulation timing and CPU/GPU readings to telemetry up to four times per second, even with the panel hidden. Hardware sensors refresh once per second. Unavailable readings are `null`.
 
 The graphical runner targets 60 FPS with VSync. The graphical and headless runners share a 120 Hz simulation. To compare two runs, use fresh output directories. Omit `--distance` for a time-based plot.
