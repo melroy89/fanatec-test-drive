@@ -416,6 +416,7 @@ struct Session {
     aux: Option<garage::Aux>,
     hash: blake3::Hasher,
     stream: Option<fs::File>,
+    telemetry_line: Vec<u8>,
     #[cfg(feature = "visual")]
     performance_sample: Option<serde_json::Value>,
     calls: u64,
@@ -810,6 +811,7 @@ impl Session {
             aux,
             hash: blake3::Hasher::new(),
             stream,
+            telemetry_line: Vec::new(),
             #[cfg(feature = "visual")]
             performance_sample: None,
             calls: 0,
@@ -1409,8 +1411,11 @@ impl Session {
                 }
                 frame
             };
-            serde_json::to_writer(&mut *f, &frame)?;
-            writeln!(f)?
+            // Keep each tick immediately readable without a file write per JSON token.
+            self.telemetry_line.clear();
+            serde_json::to_writer(&mut self.telemetry_line, &frame)?;
+            self.telemetry_line.push(b'\n');
+            f.write_all(&self.telemetry_line)?;
         }
         self.done = (self.opts.track.open_lane()
             && self.opts.scenario == Scenario::Lap
