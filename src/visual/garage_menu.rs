@@ -827,13 +827,17 @@ pub(super) fn layout(
         )>,
     >,
 ) {
-    scale.0 = if v.garage {
+    let target_scale = if v.garage {
         (w.height() / (GARAGE_FRAME_HEIGHT + 2. * GARAGE_MARGIN))
             .min(w.width() / 1730.)
             .clamp(0.42, 1.3)
     } else {
         (w.height() / 900.).min(w.width() / 1280.).clamp(0.55, 1.15)
     };
+    // Avoid invalidating the UI layout on every driving frame.
+    if scale.0 != target_scale {
+        scale.0 = target_scale;
+    }
     for (mut node, p, row, pair, h, status) in &mut nodes {
         let show = if p.is_some() {
             v.garage
@@ -845,13 +849,16 @@ pub(super) fn layout(
             row.unwrap().0.is_none_or(|p| p == menu.page)
                 && (!matches!(row.unwrap().1, Action::Key(KeyCode::Enter)) || binding(&v))
         };
-        node.display = if !show {
+        let display = if !show {
             Display::None
         } else if pair.is_some() {
             Display::Grid
         } else {
             Display::Flex
         };
+        if node.display != display {
+            node.display = display;
+        }
     }
 }
 pub(super) fn labels(
@@ -1118,6 +1125,14 @@ pub(super) fn meters(
     mut peaks: Query<(&Peak, &mut Text), Without<Reading>>,
     mut nodes: Query<(&mut Node, Option<&Fill>), Or<(With<Meters>, With<Fill>)>>,
 ) {
+    if !v.garage || m.page != Page::Wheel || s.wheel.is_none() {
+        for (mut node, fill) in &mut nodes {
+            if fill.is_none() && node.display != Display::None {
+                node.display = Display::None;
+            }
+        }
+        return;
+    }
     for (peak, mut label) in &mut peaks {
         let n = peak.0;
         let g = &s.garage_sample;
@@ -1189,11 +1204,7 @@ pub(super) fn meters(
                 node.width = percent((value * 100.) as f32);
             }
         } else {
-            node.display = if m.page == Page::Wheel && v.garage && s.wheel.is_some() {
-                Display::Flex
-            } else {
-                Display::None
-            };
+            node.display = Display::Flex;
         }
     }
 }
