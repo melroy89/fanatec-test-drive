@@ -473,11 +473,18 @@ fn drive(
         && !keys.pressed(KeyCode::ArrowUp)
         && s.simulation.is_some()
         && s.wheel.is_none();
+    let brake = key(KeyCode::ArrowDown);
+    let direction = key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft);
+    let steer = if s.simulation.is_some() && s.wheel.is_none() {
+        physics::keyboard_steer(direction, s.car.speed, brake)
+    } else {
+        direction
+    };
     let i = Input {
         reverse,
-        steer: key(KeyCode::ArrowRight) - key(KeyCode::ArrowLeft),
+        steer,
         gas: if reverse { 0.45 } else { key(KeyCode::ArrowUp) },
-        brake: key(KeyCode::ArrowDown),
+        brake,
         handbrake: key(KeyCode::Space),
         ..Default::default()
     };

@@ -13,11 +13,13 @@ pub const GEOMETRY_VERSION: u32 = 12;
 pub const PREDICTIVE_CONE_VERSION: u32 = 7;
 // Rail faces and posts collide with the hull but cannot support the suspension.
 const GUARDRAIL: u128 = 1;
-pub const PARAMETER_VERSION: u32 = 8;
+pub const PARAMETER_VERSION: u32 = 11;
 pub const SUB_DT: f64 = 1. / 240.;
 const G: f64 = 9.81;
 pub const R: f64 = 0.33;
 const IW: f64 = 1.6;
+const WHEEL_MASS: f64 = 40.;
+const UNSPRUNG_MASS: f64 = 4. * WHEEL_MASS;
 // cone.glb uses a base-level origin, 0.25 m below the simulation body origin.
 fn slalom_cone_shape() -> SharedShape {
     let mut points = Vec::new();
@@ -34,6 +36,14 @@ fn slalom_cone_shape() -> SharedShape {
         points.push(Point3::new(0.066 * cos, 0.345, 0.066 * sin));
     }
     SharedShape::convex_hull(&points).expect("nondegenerate traffic cone hull")
+}
+
+/// Arrow keys have no intermediate position. Keep full parking lock, then
+/// taper the commanded angle with speed squared to limit front tyre scrub.
+/// Braking permits more turn-in as the front axle loads up.
+pub fn keyboard_steer(direction: f64, speed: f64, brake: f64) -> f64 {
+    let angle = 0.055 + 17. / speed.powi(2).max(1.) + brake * 0.085;
+    direction * (angle / tf::physical_steer(1.).abs()).min(1.)
 }
 
 fn gear_ratio(gear: i8) -> f64 {
@@ -122,6 +132,12 @@ pub struct Config {
     pub firm_shifts: bool,
     #[serde(default)]
     pub adaptive_shifts: bool,
+    #[serde(default)]
+    pub anti_lock_brakes: bool,
+    #[serde(default)]
+    pub coupled_wheels: bool,
+    #[serde(default)]
+    pub cornering_abs: bool,
     pub chassis_hz: u32,
     pub rotational_steps: u32,
 }
@@ -131,7 +147,10 @@ impl Config {
     }
     pub fn parameter_version(self) -> u32 {
         match self.rear_grip {
-            _ if self.adaptive_shifts => PARAMETER_VERSION,
+            _ if self.cornering_abs => PARAMETER_VERSION,
+            _ if self.coupled_wheels => 10,
+            _ if self.anti_lock_brakes => 9,
+            _ if self.adaptive_shifts => 8,
             _ if self.firm_shifts => 7,
             _ if self.coordinated_shifts => 6,
             RearGrip::Plus20 => 5,
@@ -154,6 +173,9 @@ impl Default for Config {
             coordinated_shifts: true,
             firm_shifts: false,
             adaptive_shifts: true,
+            anti_lock_brakes: true,
+            coupled_wheels: true,
+            cornering_abs: true,
             chassis_hz: 240,
             rotational_steps: 4,
         }
@@ -190,7 +212,7 @@ impl Parameters {
             rebound_damping: 3600.,
             motion_ratio: 0.9,
             anti_roll: 6500.,
-            preload: (mass - 160.) * G / 4.,
+            preload: (mass - UNSPRUNG_MASS) * G / 4.,
             min_length: 0.12,
             max_length: 0.46,
             caster: 6_f64.to_radians(),
@@ -386,8 +408,8 @@ fn insert_chassis(
         ColliderBuilder::compound(vec![(Pose::identity(), shape)])
             .mass_properties(MassProperties::new(
                 Point3::origin(),
-                mass - 160.,
-                V::new(1900., 1900., 600.) * ((mass - 160.) / 1040.),
+                mass - UNSPRUNG_MASS,
+                V::new(1900., 1900., 600.) * ((mass - UNSPRUNG_MASS) / 1040.),
             ))
             .friction(0.5)
             .restitution(0.05)
@@ -876,7 +898,15 @@ impl Simulator {
             } else {
                 0.
             };
-            w.steer = steer + left * p.toe + (0.3 - w.length) * 0.02;
+            // Compression changes toe symmetrically across the axle.
+            let bump = (0.3 - w.length) * 0.02;
+            w.steer = steer
+                + left * p.toe
+                + if self.config.coupled_wheels {
+                    left * bump
+                } else {
+                    bump
+                };
             w.camber = left * (p.camber - (0.3 - w.length) * 0.1) + w.steer.sin() * p.caster;
             let hub = anchor - up * w.length;
             w.hub = hub.coords.into();
@@ -904,6 +934,7 @@ impl Simulator {
             .max(0.);
             // Unsprung vertical acceleration; outer tyre support is counted here, not twice on chassis.
             let mut tire_support = 0.;
+            let mut axial_support = 0.;
             w.force = [0.; 3];
             w.aligning = 0.;
             w.grip_demand = 0.;
@@ -998,16 +1029,29 @@ impl Simulator {
                             (fy - 120. * slip[1] - w.camber * 1800.) / 160000.,
                         ];
                     }
+                    // The spring carries the axial load. The suspension links
+                    // carry the transverse part of the road normal, even as the
+                    // chassis rolls. Approximate their resultant at the COM.
+                    if self.config.coupled_wheels {
+                        let normal = h.n * tire_support;
+                        axial_support = normal.dot(&up);
+                        forces.push((normal - up * axial_support, com));
+                    }
                     // Near rest with a locked wheel: a bounded static impulse opposes patch motion.
                     if vx.abs() < 0.15 && vy.abs() < 0.15 && input.brake > 0.2 && input.gas == 0. {
                         let gravity = V::new(0., -G, 0.);
-                        fx = (-vx * (p.mass - 160.) / (4. * 0.04)
-                            - gravity.dot(&t) * (p.mass - 160.) / 4.
-                            - up.dot(&t) * spring)
+                        let mass = if self.config.coupled_wheels {
+                            p.mass
+                        } else {
+                            p.mass - UNSPRUNG_MASS
+                        };
+                        fx = (-vx * mass / (4. * 0.04)
+                            - gravity.dot(&t) * mass / 4.
+                            - up.dot(&t) * (spring - axial_support))
                             .clamp(-limit, limit);
-                        fy = (-vy * (p.mass - 160.) / (4. * 0.04)
-                            - gravity.dot(&l) * (p.mass - 160.) / 4.
-                            - up.dot(&l) * spring)
+                        fy = (-vy * mass / (4. * 0.04)
+                            - gravity.dot(&l) * mass / 4.
+                            - up.dot(&l) * (spring - axial_support))
                             .clamp(-limit, limit);
                         let scale = (limit / fx.hypot(fy).max(limit)).min(1.);
                         fx *= scale;
@@ -1039,6 +1083,7 @@ impl Simulator {
                         - (w.tread_c - w.bulk_c) / 18.
                         - (w.tread_c - 20.) * (0.01 + vx.abs() * 0.001))
                         * dt;
+
                     w.bulk_c += ((w.tread_c - w.bulk_c) / 90. - (w.bulk_c - 20.) / 400.) * dt;
                 }
             }
@@ -1046,7 +1091,12 @@ impl Simulator {
                 w.bristle = [0.; 2];
                 w.slip_angle = 0.;
             }
-            w.vertical_speed += (spring + 40. * G - tire_support) / 40. * dt;
+            let support = if self.config.coupled_wheels {
+                axial_support
+            } else {
+                tire_support
+            };
+            w.vertical_speed += (spring + WHEEL_MASS * G - support) / WHEEL_MASS * dt;
             w.length = (w.length + w.vertical_speed * dt).clamp(p.min_length - 0.03, p.max_length);
             if w.length >= p.max_length && w.vertical_speed > 0. {
                 w.vertical_speed = 0.;
@@ -1074,6 +1124,17 @@ impl Simulator {
                 tf::world_point(&pose, V::new(x, 0., -0.1)),
             ));
         }
+        if self.config.coupled_wheels {
+            // Wheels travel with the body in its longitudinal/lateral plane.
+            // Scale only the net in-plane force by sprung/total mass. Applying
+            // the correction at the COM preserves the tyre moments and leaves
+            // suspension-axis acceleration to the separate corner model.
+            let force: V = forces.iter().map(|(f, _)| *f).sum();
+            forces.push((
+                (up * force.dot(&up) - force) * (UNSPRUNG_MASS / p.mass),
+                com,
+            ));
+        }
         let body = &mut self.bodies[self.chassis];
         body.reset_forces(true);
         body.reset_torques(true);
@@ -1090,7 +1151,7 @@ impl Simulator {
             self.state
                 .wheels
                 .iter()
-                .map(|w| ((w.load - p.preload - 40. * G) * 0.004).clamp(-15., 15.))
+                .map(|w| ((w.load - p.preload - WHEEL_MASS * G) * 0.004).clamp(-15., 15.))
                 .sum::<f64>()
                 .clamp(-48., 48.)
         };
@@ -1161,6 +1222,18 @@ impl Simulator {
                     && (!automatic || candidate <= self.state.gear || rpm >= 1000.)))
     }
     fn rotations(&mut self, input: Input, reaction: [f64; 4], dt: f64) {
+        // Reduce drive torque progressively between 10% and 30% driven slip.
+        // Leave the clutch, brake and wheel speeds under the drivetrain solver.
+        let mut throttle = input.gas;
+        if self.config.coupled_wheels && self.state.gear > 0 {
+            for w in &self.state.wheels[2..] {
+                if w.contact_vx > 2. && w.load > 0. {
+                    let spin = ((w.longitudinal_slip - 0.10) / 0.20).clamp(0., 1.);
+                    let moving = ((w.contact_vx - 2.) / 3.).clamp(0., 1.);
+                    throttle = throttle.min(input.gas * (1. - spin * moving));
+                }
+            }
+        }
         let h = dt / self.config.rotational_steps as f64;
         for _ in 0..self.config.rotational_steps {
             let ratio = gear_ratio(self.state.gear);
@@ -1172,7 +1245,7 @@ impl Simulator {
             let progress = (1. - self.state.shift_seconds / take_up).clamp(0., 1.);
             let engagement = progress * progress * (3. - 2. * progress);
             let mut torque = if rpm < 7000. {
-                input.gas * 270. * (1. - 0.25 * ((rpm - 4000.) / 4000.).powi(2)).max(0.)
+                throttle * 270. * (1. - 0.25 * ((rpm - 4000.) / 4000.).powi(2)).max(0.)
             } else {
                 0.
             };
@@ -1219,7 +1292,27 @@ impl Simulator {
                     0.
                 };
                 w.omega += (drive - reaction[n] - w.omega * 0.02) * h / IW;
-                let brake = 1800. * input.brake
+                let mut service = 1800. * input.brake;
+                if self.config.anti_lock_brakes && service > 0. && w.contact_vx.abs() > 1.5 {
+                    // Limit the brake impulse, never force a wheel to spin up.
+                    // Measure along each steered contact, including in reverse.
+                    // Preserve lateral force as each front tyre builds slip
+                    // angle. Let the rear take a little more braking demand.
+                    let slip = if self.config.cornering_abs && n < 2 {
+                        let corner = (w.slip_angle.abs() / 0.12).clamp(0., 1.);
+                        0.085 - 0.069 * corner
+                    } else if self.config.cornering_abs {
+                        0.04 + 0.02 * (input.steer.abs() / 0.35).min(1.)
+                    } else if n < 2 {
+                        0.085 - 0.04 * input.steer.abs()
+                    } else {
+                        0.04
+                    };
+                    let rolling = w.contact_vx.abs() * (1. - slip) / R;
+                    let excess = w.omega * w.contact_vx.signum() - rolling;
+                    service = service.min(excess.max(0.) * IW / h);
+                }
+                let brake = service
                     + if n >= 2 {
                         2200. * input.handbrake.clamp(0., 1.)
                     } else {
@@ -1358,6 +1451,15 @@ mod tests {
     #[test]
     fn recorded_shift_schedule_keeps_previous_thresholds() {
         let mut recorded = serde_json::to_value(Config::default()).unwrap();
+        recorded.as_object_mut().unwrap().remove("cornering_abs");
+        let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(previous.parameter_version(), 10);
+        assert!(!previous.cornering_abs);
+        recorded.as_object_mut().unwrap().remove("coupled_wheels");
+        recorded.as_object_mut().unwrap().remove("anti_lock_brakes");
+        let previous: Config = serde_json::from_value(recorded.clone()).unwrap();
+        assert_eq!(previous.parameter_version(), 8);
+        assert!(!previous.anti_lock_brakes);
         recorded.as_object_mut().unwrap().remove("adaptive_shifts");
         let config: Config = serde_json::from_value(recorded).unwrap();
         assert_eq!(config.parameter_version(), 6);
@@ -1659,6 +1761,149 @@ mod qualification {
         }
         assert!((results[0] / results[1] - 1.).abs() < 0.03);
     }
+    #[test]
+    fn straight_braking_keeps_toe_symmetric_under_compression() {
+        let (mut sim, mut car) = init(Config::default());
+        launch(&mut sim, 20.);
+        for _ in 0..90 {
+            sim.tick(
+                &mut car,
+                Input {
+                    brake: 1.,
+                    clutch: 1.,
+                    ..Default::default()
+                },
+            );
+        }
+        let wheels = &sim.state.wheels;
+        assert!(wheels[0].length < 0.28);
+        assert!((wheels[0].steer + wheels[1].steer).abs() < 1e-5);
+        assert!(car.x.abs() < 0.01);
+    }
+
+    #[test]
+    fn rear_slip_reduces_power_only_on_loaded_driven_wheels() {
+        let (mut sim, _) = init(Config::default());
+        let gas = Input {
+            gas: 1.,
+            ..Default::default()
+        };
+        for (corner, load, slip, cut) in [
+            (0, 3000., 0.4, false),
+            (2, 0., 0.4, false),
+            (3, 3000., 0.05, false),
+            (2, 3000., 0.4, true),
+        ] {
+            sim.state = VehicleState::default();
+            let w = &mut sim.state.wheels[corner];
+            w.load = load;
+            w.contact_vx = 12.;
+            w.longitudinal_slip = slip;
+            sim.rotations(gas, [0.; 4], SUB_DT);
+            assert_eq!(sim.state.engine_drive_torque_nm == 0., cut);
+        }
+    }
+
+    #[test]
+    fn keyboard_corners_accelerate_on_power_and_tighten_under_braking() {
+        for kmh in [60., 80.] {
+            let speed = kmh / 3.6;
+            let turn = |gas, brake| {
+                let (mut sim, mut car) = init(Config::default());
+                launch(&mut sim, speed);
+                car.speed = speed;
+                sim.state.gear = if kmh < 70. { 2 } else { 3 };
+                sim.state.engine_omega = speed / R * gear_ratio(sim.state.gear);
+                let mut distance = 0.;
+                for _ in 0..90 {
+                    let steer = keyboard_steer(1., car.speed, brake);
+                    sim.tick(
+                        &mut car,
+                        Input {
+                            gas,
+                            brake,
+                            steer,
+                            ..Default::default()
+                        },
+                    );
+                    distance += car.speed.hypot(car.lateral) * DT;
+                }
+                (car.speed, car.yaw / distance)
+            };
+            let (exit, powered) = turn(1., 0.);
+            let (_, coasting) = turn(0., 0.);
+            let (slower, braking) = turn(0., 1.);
+            assert!(exit > speed + 0.5 && powered > 0.015);
+            assert!(slower < speed - 2.5 && braking > coasting * 1.08);
+        }
+    }
+
+    #[test]
+    fn full_braking_preserves_steering_and_stopping_distance() {
+        let speed = 80. / 3.6;
+        for (steer, coupled_wheels) in [(-1., true), (0., true), (1., true), (0., false)] {
+            let (mut sim, mut car) = init(Config {
+                coupled_wheels,
+                ..Default::default()
+            });
+            launch(&mut sim, speed);
+            sim.state.gear = 3;
+            sim.state.engine_omega = speed / R * gear_ratio(3);
+            let braking = Input {
+                brake: 1.,
+                steer,
+                ..Default::default()
+            };
+            for _ in 0..90 {
+                sim.tick(&mut car, braking);
+                assert!(sim.state.wheels[..2].iter().all(|w| w.omega > 0.));
+            }
+            assert!(car.speed < speed - 3.);
+            if steer != 0. {
+                assert!(car.x * steer > 1. && car.yaw * steer > 0.15);
+            } else {
+                for _ in 0..270 {
+                    sim.tick(&mut car, braking);
+                }
+                // Require at least 0.8 g mean deceleration with cold tyres.
+                // Keep the original ABS-only stopping bound for older tapes.
+                let max_distance = if coupled_wheels {
+                    speed.powi(2) / (2. * 0.8 * G)
+                } else {
+                    27.
+                };
+                assert!(car.speed.abs() < 0.1 && car.s - 40. < max_distance);
+            }
+        }
+    }
+
+    #[test]
+    fn anti_lock_brakes_work_in_reverse_and_leave_handbrake_independent() {
+        let (mut sim, mut car) = init(Config::default());
+        launch(&mut sim, -10.);
+        let braking = Input {
+            brake: 1.,
+            clutch: 1.,
+            ..Default::default()
+        };
+        for _ in 0..30 {
+            sim.tick(&mut car, braking);
+        }
+        assert!(car.speed > -9. && car.speed < -5.);
+        assert!(sim.state.wheels.iter().all(|w| w.omega < -1.));
+        for _ in 0..20 {
+            sim.tick(
+                &mut car,
+                Input {
+                    handbrake: 1.,
+                    ..braking
+                },
+            );
+        }
+        assert!(sim.state.wheels[..2].iter().all(|w| w.omega < -1.));
+        assert!(sim.state.wheels[2..].iter().all(|w| w.omega.abs() < 0.1));
+    }
+
     fn stop(config: Config) -> (f64, f64) {
         let (mut s, mut c) = init(config);
         launch(&mut s, 15.);

@@ -119,4 +119,31 @@ Parameter set 2 gives the rear tyres 30% more lateral force capacity than the fr
 
 Parameter set 3 uses a 15% rear lateral capacity increase for a balance between turn-in and rear stability.
 
-Parameter set 4 adds road-speed-based automatic shifts. Set 5 uses 20% extra rear lateral capacity to give the rear tyres a little more cornering margin. New drives use set 6, with a 90 ms torque interruption and 90 ms of progressive clutch take-up. Recordings made with set 7 retain their firmer shift timing. Paddle shifts respect the clutch pedal and reject over-revs. Recordings retain their saved setup.
+Parameter set 4 adds road-speed-based automatic shifts. Set 5 uses 20% extra rear lateral capacity to give the rear tyres a little more cornering margin. Set 6 introduced a 90 ms torque interruption and 90 ms of progressive clutch take-up. Recordings made with set 7 retain their firmer shift timing. Paddle shifts respect the clutch pedal and reject over-revs. Recordings retain their saved setup.
+
+## Current handling
+
+Set 8 adds load-sensitive automatic shifts. Set 9 adds independent service-brake
+limits for each rolling wheel. ABS reduces brake torque according to contact speed
+and steering demand. It cannot accelerate a locked wheel. The independent rear
+handbrake and low-speed stopping below 1.5 m/s bypass regulation.
+
+Set 10 adds wheel inertia and traction control. The four 40 kg wheel assemblies contribute to longitudinal
+and lateral inertia. The model scales net driving forces in the chassis plane by
+sprung mass divided by total mass, preserving the moments at the contact patches.
+Rapier still uses the sprung body for collisions. Wheel centres move along the
+suspension axis, with transverse road support approximated at the chassis centre
+of mass. Equal suspension compression now changes left and right toe in opposite
+directions.
+
+Traction control reduces positive engine torque for loaded rear tyres in forward
+gears. Intervention ramps in from 2 to 5 m/s and from 10% to 30% driven slip.
+These thresholds are simulation tuning choices. The model has no measured
+tyre curves or individual suspension linkage geometry for a specific production car.
+
+New drives use set 11. Front ABS uses each tyre’s lateral slip angle to reserve
+grip for steering. Rear braking slip can rise from 4% to 6% during a turn.
+Arrow keys retain full low-speed steering and request a smaller angle at speed
+to reduce scrub. Braking allows a tighter turn. The game records the resulting
+steering command, so replay does not apply the adjustment twice. Steering wheel
+input retains its calibrated range.

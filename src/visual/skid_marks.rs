@@ -36,8 +36,13 @@ impl Patch {
             return None;
         }
         let normal = Vec3::from_array(normal.map(|x| x as f32));
+        // The highest footprint sample can switch between opposite tread
+        // edges over cobbles. Keep the trail centred below the wheel hub.
+        let hit = Vec3::from_array(point.map(|x| x as f32));
+        let hub = Vec3::from_array(w.hub.map(|x| x as f32));
+        let centre = hub - normal * (hub - hit).dot(normal);
         Some(Self {
-            centre: Vec3::from_array(point.map(|x| x as f32)) + normal * 0.006,
+            centre: centre + normal * 0.006,
             normal,
             edge: None,
             tread: 0.,

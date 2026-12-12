@@ -312,7 +312,7 @@ mod vehicle_tests {
         (means[0], means[1], means[2])
     }
     #[test]
-    fn free_chassis_braking_and_rear_rotation_transients() {
+    fn free_chassis_rear_rotation_transients() {
         for sign in [-1., 1.] {
             for power in [false, true] {
                 let (mut sim, mut car) = chassis();
@@ -351,7 +351,19 @@ mod vehicle_tests {
                 assert!(peak > 0.001);
             }
         }
+    }
+
+    #[test]
+    fn anti_lock_brakes_reduce_brake_scrub_without_steering_bias() {
+        let locked = braking_scrub_peak(false);
+        let regulated = braking_scrub_peak(true);
+        assert!(locked > 0.035);
+        assert!(regulated < 0.01, "ABS scrub peak {regulated}");
+    }
+
+    fn braking_scrub_peak(anti_lock_brakes: bool) -> f64 {
         let (mut sim, mut car) = chassis();
+        sim.config.anti_lock_brakes = anti_lock_brakes;
         let b = &mut sim.bodies[sim.chassis];
         let forward = tf::world_direction(b.position(), V::x());
         b.set_linvel(forward * 18., true);
@@ -385,7 +397,8 @@ mod vehicle_tests {
             bias += m.v3.delivered[1] / 120.;
             peak = peak.max(m.v3.delivered[4]);
         }
-        assert!(bias.abs() < 0.01 && peak > 0.035);
+        assert!(bias.abs() < 0.01, "braking bias {bias}");
+        peak
     }
 
     #[test]
