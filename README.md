@@ -1,6 +1,13 @@
-# Fanatec Test Drive
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg">
+    <img src="docs/wordmark-light.svg" alt="Fanatec Test Drive" width="460">
+  </picture>
+</p>
 
-Drive a Linux time trial with a Fanatec wheel or a keyboard. Record a lap, race your ghost, or try a different circuit from the garage.
+<p align="center">A Linux time trial for Fanatec wheels and keyboards.</p>
+
+Take on five courses, from the icy patches of Alpine to the sweeping turns of Club Oval. Record a lap, then race your ghost to see where you can gain time.
 
 ![Chase view from the Alpine starting grid](docs/alpine-circuit.jpg)
 
