@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-1 -3 106 106">
+  <title>Alpine Club mountain badge</title>
+  <circle cx="52" cy="50" r="49" fill="#102932" opacity="1"/>
+  <circle cx="52" cy="50" r="45" fill="none" stroke="#fffae8" stroke-width="2.4"/>
+  <path d="M12 47A40 40 0 0 1 92 47Z" fill-rule="evenodd" fill="#ffb627"/>
+  <circle cx="67" cy="31" r="9" fill="#fffae8" opacity="1"/>
+  <path d="M13 46L34 26L42 34L51 22L74 46L79 39L94 48Z" fill-rule="evenodd" fill="#102932"/>
+  <path d="M22 44L34 30L39 35L33 33ZM37 44L51 26L65 42L51 34L47 38L47 33Z" fill-rule="evenodd" fill="#fffae8"/>
+  <path d="M12 50H92L91 55H13Z" fill-rule="evenodd" fill="#ee4932"/>
+  <path d="M14 58H90L87 64H17Z" fill-rule="evenodd" fill="#ffb627"/>
+  <path d="M55 46C34 55 82 56 48 67Q31 72 26 80Q34 87 46 90C43 76 81 72 71 59C65 53 47 51 58 46Z" fill-rule="evenodd" fill="#102932"/>
+  <path d="M55 46C39 55 86 55 53 69Q35 76 30 85L47 89C43 76 76 71 68 60C61 52 47 51 57 46Z" fill-rule="evenodd" fill="#fff4d9"/>
+  <path d="M54 46C41 54 80 57 56 68L54 66C76 58 41 54 54 46Z" fill-rule="evenodd" fill="#ee4932"/>
+</svg>

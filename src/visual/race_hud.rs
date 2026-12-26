@@ -1,10 +1,6 @@
 use super::*;
 
-const WHITE: Color = Color::srgb(0.98, 0.985, 0.99);
-const MUTED: Color = Color::srgb(0.78, 0.82, 0.87);
-const BACK: Color = Color::srgba(0.035, 0.055, 0.075, 0.85);
-const INK: Color = Color::srgb(0.038, 0.066, 0.095);
-const SIGNAL: Color = garage_menu::ACCENT;
+use club::*;
 
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum RevGauge {
@@ -46,7 +42,7 @@ impl RevGauge {
 pub(super) struct Needle;
 
 fn dial_angle(rpm: f64) -> f32 {
-    -131. + 262. * (rpm / 8000.).clamp(0., 1.) as f32
+    -135. + 270. * (rpm / 8000.).clamp(0., 1.) as f32
 }
 
 #[derive(Component)]
@@ -56,14 +52,15 @@ pub(super) enum Field {
     Velocity,
     Clock,
     Session,
+    Lap,
+    Next,
+    Shortcuts,
     Section,
     Timing,
     Delta,
     Detail,
     Status,
 }
-#[derive(Component)]
-pub(super) struct Progress;
 #[derive(Component)]
 pub(super) struct RevSegment(u16);
 
@@ -107,7 +104,7 @@ fn shift_lights(g: &mut ChildSpawnerCommands) {
                     for (radius, color) in [
                         (8., tint.with_alpha(0.21)),
                         (6., tint),
-                        (3., WHITE.with_alpha(0.85)),
+                        (3., CREAM.with_alpha(0.85)),
                     ] {
                         led.spawn((
                             rounded(11. - radius, 11. - radius, 2. * radius, 2. * radius),
@@ -120,29 +117,6 @@ fn shift_lights(g: &mut ChildSpawnerCommands) {
 }
 #[derive(Component)]
 pub(super) struct Pedal(bool);
-
-fn label(font: &Handle<Font>, value: &str, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(value),
-        TextFont {
-            font: font.clone().into(),
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(color),
-    )
-}
-
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Node {
-    Node {
-        position_type: PositionType::Absolute,
-        left: px(x),
-        top: px(y),
-        width: px(w),
-        height: px(h),
-        ..default()
-    }
-}
 
 fn pedals(g: &mut ChildSpawnerCommands, left: f32, right: f32, y: f32, width: f32) {
     for (x, throttle, color) in [
@@ -167,141 +141,195 @@ fn pedals(g: &mut ChildSpawnerCommands, left: f32, right: f32, y: f32, width: f3
     }
 }
 
-fn analog_cluster(c: &mut Commands, font: &Handle<Font>) {
+fn analog_cluster(c: &mut Commands, assets: &AssetServer, bold: &Handle<Font>) {
     c.spawn((
         Hud,
         RevGauge::Analog,
+        ImageNode::new(assets.load("alpine/dial.png")),
         Node {
             position_type: PositionType::Absolute,
-            right: px(32),
-            bottom: px(28),
-            width: px(216),
-            height: px(216),
+            right: px(45),
+            bottom: px(43),
+            width: px(376),
+            height: px(336),
             ..default()
         },
     ))
     .with_children(|g| {
-        let mut disk = rounded(0., 0., 216., 216.);
-        disk.border = UiRect::all(px(1));
+        // The vector dial has its pivot at (208, 166), with room on the left for the gear.
         g.spawn((
-            disk,
-            BackgroundColor(BACK),
-            BorderColor::all(MUTED.with_alpha(0.54)),
+            Needle,
+            ImageNode::new(assets.load("alpine/needle.png")),
+            rect(106., 64., 204., 204.),
         ));
         g.spawn((
-            rounded(15., 15., 186., 186.),
-            BackgroundColor(INK.with_alpha(0.42)),
-        ));
-        // Rotate around the same pivot as the needle, including on fractional UI scales.
-        for i in 0..=32 {
-            let rpm = i * 250;
-            let angle = dial_angle(f64::from(rpm));
-            let major = i % 4 == 0;
-            let redline = rpm >= 7000;
-            let color = if redline {
-                Color::srgb(1., 0.23, 0.16)
-            } else {
-                WHITE
-            };
-            let (width, length) = if major { (3., 15.) } else { (2., 8.) };
-            let tick = || rounded(108. - width / 2., 6., width, length);
-            g.spawn((
-                rect(0., 0., 216., 216.),
-                UiTransform::from_rotation(Rot2::degrees(angle)),
-            ))
-            .with_children(|mark| {
-                let alpha = if redline || major { 0.78 } else { 0.36 };
-                mark.spawn((tick(), BackgroundColor(color.with_alpha(alpha))));
-                mark.spawn((
-                    RevSegment(rpm),
-                    Visibility::Hidden,
-                    tick(),
-                    BackgroundColor(color),
-                ));
-            });
-            if major {
-                let a = angle.to_radians();
-                g.spawn((
-                    rect(96. + 76. * a.sin(), 99. - 76. * a.cos(), 24., 20.),
-                    TextLayout::justify(Justify::Center),
-                    label(
-                        font,
-                        &(i / 4).to_string(),
-                        13.,
-                        if redline { color } else { MUTED },
-                    ),
-                ));
-            }
-        }
-        g.spawn((Needle, rect(0., 0., 216., 216.)))
-            .with_children(|n| {
-                n.spawn((rounded(105., 4., 6., 22.), BackgroundColor(SIGNAL)));
-            });
-        for (field, top, size) in [(Field::Gear, 34., 62.), (Field::Velocity, 113., 39.)] {
-            g.spawn((
-                field,
-                rect(0., top, 216., size + 14.),
-                TextLayout::justify(Justify::Center),
-                label(font, "", size, WHITE),
-            ));
-        }
-        g.spawn((
-            Field::Rpm,
-            rect(0., 189., 216., 20.),
+            Field::Velocity,
+            rect(116., 176., 184., 96.),
             TextLayout::justify(Justify::Center),
-            label(font, "", 13., SIGNAL),
+            text(bold, "", 79., CREAM),
         ));
-        pedals(g, 58., 112., 181., 46.);
-        for (name, top) in [("GEAR", 99.), ("KM/H", 160.)] {
-            g.spawn((
-                rect(0., top, 216., 20.),
-                TextLayout::justify(Justify::Center),
-                label(font, name, 13., MUTED),
-            ));
-        }
+        g.spawn((
+            Field::Gear,
+            rect(10., 201., 100., 79.),
+            TextLayout::justify(Justify::Center),
+            text(bold, "", 65., PINE),
+        ));
     });
 }
 
-fn digital_cluster(
-    c: &mut Commands,
-    art: &Handle<Image>,
-    font: &Handle<Font>,
-    bold: &Handle<Font>,
-) {
+fn digital_cluster(c: &mut Commands, font: &Handle<Font>, bold: &Handle<Font>) {
     c.spawn((
         Hud,
         RevGauge::Digital,
-        graphic(art, [0., 0., 328., 168.]),
         Node {
             position_type: PositionType::Absolute,
-            right: px(32),
-            bottom: px(30),
-            width: px(328),
-            height: px(168),
+            right: px(48),
+            bottom: px(45),
+            width: px(342),
+            height: px(176),
+            border_radius: BorderRadius::all(px(28)),
             ..default()
         },
+        BackgroundColor(PINE),
     ))
     .with_children(|g| {
         shift_lights(g);
         g.spawn((
-            Field::Gear,
-            rect(235., 43., 79., 72.),
-            TextLayout::justify(Justify::Center),
-            label(bold, "", 56., INK),
-        ));
-        g.spawn((
             Field::Velocity,
-            rect(8., 33., 128., 105.),
+            rect(4., 39., 146., 100.),
             TextLayout::justify(Justify::Right),
-            label(bold, "", 79., WHITE),
+            text(bold, "", 74., CREAM),
         ));
         g.spawn((
             Field::Rpm,
-            rect(136., 56., 84., 24.),
+            rect(153., 60., 87., 26.),
             TextLayout::justify(Justify::Center),
-            label(font, "", 15., MUTED),
+            text(font, "", 18., CREAM),
         ));
-        pedals(g, 50., 210., 146., 97.);
+        g.spawn((
+            rect(153., 88., 87., 26.),
+            TextLayout::justify(Justify::Center),
+            text(bold, "KM/H", 16., GOLD),
+        ));
+        g.spawn((rounded(243., 48., 76., 76.), BackgroundColor(GOLD)));
+        g.spawn((
+            Field::Gear,
+            rect(243., 51., 76., 70.),
+            TextLayout::justify(Justify::Center),
+            text(bold, "", 54., PINE),
+        ));
+        for (x, name) in [(22., "THR"), (183., "BRK")] {
+            g.spawn((rect(x, 135., 40., 28.), text(font, name, 15., CREAM)));
+        }
+        pedals(g, 60., 221., 143., 95.);
+    });
+}
+
+fn timing(c: &mut Commands, font: &Handle<Font>, bold: &Handle<Font>) {
+    c.spawn((
+        Hud,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(48),
+            top: px(48),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Start,
+            row_gap: px(8),
+            ..default()
+        },
+    ))
+    .with_children(|clock| {
+        clock
+            .spawn((
+                Node {
+                    height: px(91),
+                    min_width: px(356),
+                    border_radius: BorderRadius::MAX,
+                    align_items: AlignItems::Center,
+                    padding: UiRect {
+                        left: px(104),
+                        right: px(32),
+                        ..default()
+                    },
+                    ..default()
+                },
+                BackgroundColor(PINE),
+            ))
+            .with_children(|row| {
+                row.spawn((
+                    Node {
+                        border: UiRect::all(px(2)),
+                        ..rounded(6., 6., 79., 79.)
+                    },
+                    BorderColor::all(CREAM),
+                ));
+                row.spawn((rounded(11., 11., 69., 69.), BackgroundColor(GOLD)));
+                row.spawn((
+                    Field::Session,
+                    rect(10., 16., 71., 24.),
+                    TextLayout::justify(Justify::Center),
+                    text(bold, "", 16., PINE),
+                ));
+                row.spawn((
+                    Field::Lap,
+                    rect(6., 34., 79., 43.),
+                    TextLayout::justify(Justify::Center),
+                    text(bold, "", 34., PINE),
+                ));
+                row.spawn((
+                    Field::Clock,
+                    TextLayout::no_wrap(),
+                    text(bold, "", 52., CREAM),
+                ));
+            });
+        clock
+            .spawn(Node {
+                column_gap: px(6),
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|times| {
+                for (field, face, size) in [(Field::Timing, font, 21.), (Field::Delta, bold, 24.)] {
+                    times.spawn((
+                        field,
+                        Node {
+                            padding: UiRect::axes(px(18), px(6)),
+                            border_radius: BorderRadius::MAX,
+                            ..default()
+                        },
+                        TextLayout::no_wrap(),
+                        BackgroundColor(PINE),
+                        text(face, "", size, CREAM),
+                    ));
+                }
+            });
+    });
+    c.spawn((
+        Hud,
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(262),
+            bottom: px(158),
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Start,
+            ..default()
+        },
+    ))
+    .with_children(|area| {
+        for (field, face, size, color) in [
+            (Field::Section, bold, 23., CREAM),
+            (Field::Next, font, 22., GOLD),
+        ] {
+            area.spawn((
+                field,
+                TextLayout::no_wrap(),
+                text(face, "", size, color),
+                TextShadow {
+                    offset: Vec2::new(1.5, 2.),
+                    color: PINE,
+                },
+            ));
+        }
     });
 }
 
@@ -312,99 +340,57 @@ pub(super) fn setup(
     mut materials: ResMut<Assets<super::performance::GraphMaterial>>,
 ) {
     let graphs = super::performance::Graphs::new(&device, &mut materials);
-    let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
-    let bold = assets.load("alpine/BarlowSemiCondensed-ExtraBoldItalic.ttf");
-    let art = assets.load("alpine/hud.ktx2");
-    analog_cluster(&mut c, &font);
-    digital_cluster(&mut c, &art, &font, &bold);
-    c.spawn((
-        Hud,
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(31),
-            top: px(30),
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Start,
-            row_gap: px(3),
-            ..default()
-        },
-    ))
-    .with_children(|h| {
-        h.spawn((
-            graphic(&art, [0., 184., 336., 92.]),
-            Node {
-                width: px(336),
-                height: px(92),
-                ..default()
-            },
-        ))
-        .with_children(|row| {
-            row.spawn((
-                Field::Session,
-                rect(0., 8., 94., 39.),
-                TextLayout::justify(Justify::Center),
-                label(&bold, "", 24., INK),
-            ));
-            row.spawn((
-                Field::Clock,
-                rect(103., 1., 172., 51.),
-                TextLayout::justify(Justify::Center),
-                label(&bold, "", 37., WHITE),
-            ));
-            row.spawn((Progress, rect(0., 51., 0., 3.), BackgroundColor(SIGNAL)));
-            row.spawn((
-                Field::Section,
-                rect(12., 61., 316., 31.),
-                TextLayout::no_wrap(),
-                label(&font, "", 18., WHITE),
-            ));
-        });
-        for field in [Field::Timing, Field::Delta] {
-            h.spawn((
-                field,
-                Node {
-                    padding: UiRect::axes(px(12), px(4)),
-                    ..default()
-                },
-                TextLayout::no_wrap(),
-                BackgroundColor(BACK),
-                label(&font, "", 17., WHITE),
-            ));
-        }
-    });
+    let font = assets.load(LABEL);
+    let bold = assets.load(DISPLAY);
+    analog_cluster(&mut c, &assets, &bold);
+    digital_cluster(&mut c, &font, &bold);
+    timing(&mut c, &font, &bold);
     c.spawn((
         StatusPanel,
         Node {
             position_type: PositionType::Absolute,
-            top: px(30),
-            right: px(32),
+            top: px(48),
+            right: px(48),
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::End,
-            row_gap: px(6),
+            row_gap: px(8),
             ..default()
         },
     ))
     .with_children(|h| {
         h.spawn((
-            Field::Status,
             Node {
                 padding: UiRect::axes(px(13), px(7)),
-                border: UiRect::right(px(3)),
+                align_items: AlignItems::Center,
+                column_gap: px(10),
+                border_radius: BorderRadius::MAX,
                 ..default()
             },
-            BorderColor::all(SIGNAL),
-            BackgroundColor(BACK),
-            label(&font, "", 15., WHITE),
-        ));
-        h.spawn((
-            Field::Detail,
-            Node {
-                padding: UiRect::axes(px(12), px(7)),
-                ..default()
-            },
-            BackgroundColor(BACK),
-            label(&font, "", 15., MUTED),
-        ));
+            BackgroundColor(PINE.with_alpha(0.94)),
+        ))
+        .with_children(|status| {
+            status.spawn((
+                ImageNode::new(assets.load("alpine/wheel.png")),
+                Node {
+                    width: px(30),
+                    height: px(30),
+                    ..default()
+                },
+            ));
+            status.spawn((Field::Status, text(&font, "", 21., CREAM)));
+        });
+        for (field, size, radius) in [(Field::Shortcuts, 20., 24.), (Field::Detail, 16., 12.)] {
+            h.spawn((
+                field,
+                Node {
+                    padding: UiRect::axes(px(20), px(9)),
+                    border_radius: BorderRadius::all(px(radius)),
+                    ..default()
+                },
+                BackgroundColor(PINE.with_alpha(0.94)),
+                text(&font, "", size, CREAM),
+            ));
+        }
         super::performance::spawn(h, &font, &graphs);
     });
     c.insert_resource(graphs);
@@ -424,16 +410,12 @@ pub(super) fn update(
     v: Res<View>,
     instruments: Res<Instruments>,
     mut last_station: Local<f64>,
-    mut fields: Query<
-        (&Field, &mut Text, &mut TextColor, &mut Node),
-        (Without<Pedal>, Without<Progress>),
-    >,
+    mut fields: Query<(&Field, &mut Text, &mut TextColor, &mut Node), Without<Pedal>>,
     mut needle: Single<(&mut UiTransform, &mut Visibility), With<Needle>>,
     mut segments: Query<(&RevSegment, &mut Visibility), Without<Needle>>,
     mut pedals: Query<(&Pedal, &mut Node)>,
-    mut progress: Single<&mut Node, (With<Progress>, Without<Pedal>)>,
 ) {
-    if v.garage || (v.clean && !s.armed) {
+    if v.title || v.garage || (v.clean && !s.armed) {
         return;
     }
     let car = &s.car;
@@ -451,12 +433,6 @@ pub(super) fn update(
             **visible = Visibility::Hidden;
         }
     }
-    let fraction = if car.track.open_lane() {
-        (station / LENGTH).clamp(0., 1.)
-    } else {
-        station.rem_euclid(LENGTH) / LENGTH
-    };
-    progress.width = px(295. * fraction as f32);
     for (segment, mut visible) in &mut segments {
         let state = if rpm.is_some_and(|v| v > f64::from(segment.0)) {
             Visibility::Inherited
@@ -496,18 +472,31 @@ pub(super) fn update(
                     hundredths % 100
                 )
             }
-            Field::Session => {
-                if finished {
-                    "FINISH".into()
-                } else if car.track.open_lane() {
-                    "RUN".into()
+            Field::Session => if finished {
+                "FINISH"
+            } else if car.track.open_lane() {
+                "RUN"
+            } else {
+                "LAP"
+            }
+            .into(),
+            Field::Lap => {
+                if car.track.open_lane() {
+                    "01".into()
                 } else {
-                    format!("LAP  {:02}", station.div_euclid(LENGTH) as u64 + 1)
+                    format!("{:02}", station.div_euclid(LENGTH) as u64 + 1)
+                }
+            }
+            Field::Next => {
+                if finished {
+                    "Enter or Esc to close".into()
+                } else {
+                    format!("›  {}", car.track.next_segment(station))
                 }
             }
             Field::Section => {
                 if finished {
-                    format!("{:.0} m    ·    Enter or Esc to close", car.metres)
+                    format!("{:.0} m", car.metres)
                 } else {
                     let current = match (car.track, section(station)) {
                         (Track::Circuit, 6)
@@ -527,17 +516,17 @@ pub(super) fn update(
                         (Track::Circuit, 5 | 6) => "Asphalt",
                         _ => car.track.segment(station),
                     };
-                    format!("{current}   ›   {}", car.track.next_segment(station))
+                    current.to_uppercase()
                 }
             }
             Field::Delta => {
                 if let Some(delta) = instruments.delta(car) {
                     color.0 = if delta < 0. {
-                        Color::srgb(0.45, 0.94, 0.64)
+                        MINT
                     } else {
                         Color::srgb(1., 0.62, 0.49)
                     };
-                    format!("DELTA    {delta:+.2} s")
+                    format!("{delta:+.2} s")
                 } else {
                     String::new()
                 }
@@ -564,13 +553,6 @@ pub(super) fn update(
                 line.trim_start().to_owned()
             }
             Field::Status => {
-                let mode = if s.replay.is_some() {
-                    "REPLAY"
-                } else if s.pilot {
-                    "AUTOPILOT"
-                } else {
-                    "DRIVE"
-                };
                 let output = if s.armed {
                     "FFB ON  ·  F1"
                 } else if s.backend == Backend::Trace {
@@ -578,18 +560,25 @@ pub(super) fn update(
                 } else {
                     "FFB OFF  ·  F1"
                 };
-                let mut line = format!("{mode}    /    {output}");
-                if !v.clean && !finished {
-                    if car.speed_kmh() < 1. && s.replay.is_none() {
-                        line.push_str("      G  Garage     R  Recover     C  View");
-                    }
-                    line.push_str(if s.opts.performance_panel {
-                        "     ~  Hide FPS"
-                    } else {
-                        "     ~  FPS"
-                    });
+                if s.replay.is_some() {
+                    format!("REPLAY    /    {output}")
+                } else if s.pilot {
+                    format!("AUTOPILOT    /    {output}")
+                } else {
+                    output.to_owned()
                 }
-                line
+            }
+            Field::Shortcuts => {
+                if !v.clean && !finished && car.speed_kmh() < 1. && s.replay.is_none() {
+                    let fps = if s.opts.performance_panel {
+                        "Hide FPS"
+                    } else {
+                        "FPS"
+                    };
+                    format!("G   Garage      R   Recover      C   View      ~   {fps}")
+                } else {
+                    String::new()
+                }
             }
             Field::Detail => {
                 use std::fmt::Write;
@@ -615,7 +604,10 @@ pub(super) fn update(
                 line
             }
         };
-        if matches!(field, Field::Timing | Field::Delta | Field::Detail) {
+        if matches!(
+            field,
+            Field::Timing | Field::Delta | Field::Detail | Field::Shortcuts
+        ) {
             node.display = if value.is_empty() {
                 Display::None
             } else {
@@ -641,11 +633,11 @@ mod tests {
 
     #[test]
     fn needle_matches_dial_and_stops_at_the_end_marks() {
-        assert_eq!(dial_angle(-100.), -131.);
-        assert_eq!(dial_angle(0.), -131.);
+        assert_eq!(dial_angle(-100.), -135.);
+        assert_eq!(dial_angle(0.), -135.);
         assert_eq!(dial_angle(4000.), 0.);
-        assert_eq!(dial_angle(8000.), 131.);
-        assert_eq!(dial_angle(9200.), 131.);
+        assert_eq!(dial_angle(8000.), 135.);
+        assert_eq!(dial_angle(9200.), 135.);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 pub(super) mod showroom;
 use super::*;
 use bevy::ui::{UiGlobalTransform, UiScale};
+use club::*;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub(super) enum Page {
@@ -52,22 +53,10 @@ pub(super) struct Menu {
     pub(super) clicked: Option<KeyCode>,
     pub(super) paint: Option<coachwork::Paint>,
 }
-pub(crate) const ACCENT: Color = Color::srgb(1., 0.79, 0.08);
-pub(crate) const PANEL: Color = Color::srgba(0.10, 0.135, 0.17, 0.48);
-const TILE: Color = Color::srgba(0.16, 0.205, 0.25, 0.62);
-const PALE: Color = Color::srgb(0.755, 0.805, 0.86);
-const INK: Color = Color::srgb(0.07, 0.08, 0.08);
-fn text(font: &Handle<Font>, s: &str, size: f32, color: Color) -> impl Bundle {
-    (
-        Text::new(s),
-        TextFont {
-            font: font.clone().into(),
-            font_size: FontSize::Px(size),
-            ..default()
-        },
-        TextColor(color),
-    )
-}
+
+#[derive(Component)]
+pub(super) struct TabLabel(Page);
+
 const RESPONSE: [(KeyCode, &str, &str); 8] = [
     (
         KeyCode::KeyA,
@@ -132,8 +121,7 @@ fn steps(key: KeyCode, s: &Session) -> (usize, usize) {
 }
 #[derive(Component)]
 pub(super) struct RangeFill(KeyCode);
-#[derive(Component)]
-pub(super) struct Help;
+
 fn row(
     parent: &mut ChildSpawnerCommands,
     font: &Handle<Font>,
@@ -148,6 +136,7 @@ fn row(
     let response = matches!(action,Action::Key(key) if page==Some(Page::Response) && RESPONSE.iter().any(|r| r.0==key));
     let shortcut = match action {
         Action::Key(KeyCode::KeyG) => Some("G"),
+        Action::Key(KeyCode::F6) => Some("F6"),
         Action::Key(KeyCode::F3) => Some("F3"),
         Action::Key(KeyCode::F4) => Some("F4"),
         Action::Key(KeyCode::F5) => Some("F5"),
@@ -158,27 +147,48 @@ fn row(
         Action::Key(KeyCode::KeyY) => Some("Y"),
         _ => None,
     };
+    let resume = matches!(action, Action::Key(KeyCode::KeyG));
+    let color = if tab || resume { CREAM } else { PINE };
+    let height = if start {
+        77.
+    } else if drive {
+        58.
+    } else if tab || response {
+        50.
+    } else {
+        43.
+    };
     parent
         .spawn((
             Row(page, action),
             Node {
-                min_height: px(if start {
-                    70.
-                } else if drive {
-                    54.
-                } else if tab || response {
-                    48.
+                min_height: px(height),
+                padding: UiRect::horizontal(px(if start {
+                    26.
+                } else if drive || tab {
+                    0.
                 } else {
-                    43.
-                }),
-                padding: UiRect::axes(px(if tab { 9. } else { 16. }), px(6)),
+                    12.
+                })),
                 border: if tab {
                     UiRect::bottom(px(3))
+                } else if drive && !start {
+                    UiRect::bottom(px(1))
                 } else {
-                    UiRect::default()
+                    default()
+                },
+                border_radius: if primary || resume {
+                    BorderRadius::MAX
+                } else {
+                    default()
+                },
+                margin: if start {
+                    UiRect::top(px(40))
+                } else {
+                    default()
                 },
                 align_items: AlignItems::Center,
-                column_gap: px(13),
+                column_gap: px(14),
                 justify_content: if tab {
                     JustifyContent::Center
                 } else {
@@ -187,28 +197,33 @@ fn row(
                 flex_grow: if tab { 1. } else { 0. },
                 ..default()
             },
-            BackgroundColor(if primary { ACCENT } else { TILE }),
-            BorderColor::all(Color::NONE),
+            BackgroundColor(if primary { GOLD } else { Color::NONE }),
+            BorderColor::all(PINE.with_alpha(0.20)),
         ))
         .with_children(|c| {
             if let Some(key) = shortcut {
-                showroom::keycap(c, font, key, PALE);
+                showroom::keycap(c, font, key, color);
             }
             let size = if start {
                 30.
             } else if drive {
-                21.
+                23.
+            } else if resume {
+                22.
             } else {
-                19.
+                20.
             };
-            c.spawn((
-                text(font, label, size, if primary { INK } else { Color::WHITE }),
+            let mut caption = c.spawn((
+                text(font, label, size, color),
                 Node {
                     flex_grow: if tab { 0. } else { 1. },
                     ..default()
                 },
                 TextLayout::no_wrap(),
             ));
+            if let Action::Tab(page) = action {
+                caption.insert(TabLabel(page));
+            }
             if let Action::Key(key) = action
                 && response
             {
@@ -221,7 +236,7 @@ fn row(
                         height: px(3),
                         ..default()
                     },
-                    BackgroundColor(Color::srgb(0.22, 0.26, 0.29)),
+                    BackgroundColor(PINE.with_alpha(0.2)),
                 ))
                 .with_children(|track| {
                     track.spawn((
@@ -230,49 +245,36 @@ fn row(
                             height: percent(100),
                             ..default()
                         },
-                        BackgroundColor(ACCENT),
+                        BackgroundColor(GOLD),
                     ));
                 });
             }
             if start {
-                showroom::keycap(c, font, "F6", INK);
+                c.spawn((text(font, "→", 40., PINE), TextLayout::no_wrap()));
             } else if let Action::Key(key) = action
                 && key != KeyCode::KeyG
             {
                 c.spawn((
                     Value(action),
-                    text(
-                        font,
-                        "",
-                        if drive { 20. } else { 18. },
-                        if primary { INK } else { PALE },
-                    ),
+                    text(font, "", if drive { 22. } else { 18. }, PINE),
                     TextLayout::justify(Justify::Right),
                 ));
             }
         });
 }
 
-// Maintain the same navigation position on all six pages.
-const GARAGE_MARGIN: f32 = 44.;
-const GARAGE_FRAME_HEIGHT: f32 = 1040.;
-const PANEL_WIDTH: f32 = 738.;
-
 pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
-    let font = assets.load("alpine/BarlowSemiCondensed-SemiBold.ttf");
-    let bold = assets.load("alpine/BarlowSemiCondensed-ExtraBoldItalic.ttf");
-    let art = assets.load("alpine/hud.ktx2");
-    showroom::setup(&mut c, &font, &bold, &art);
+    let font = assets.load(LABEL);
+    let bold = assets.load(DISPLAY);
+    showroom::setup(&mut c, &font, &bold);
     c.spawn((
         Panel,
         GlobalZIndex(10),
         Node {
             position_type: PositionType::Absolute,
-            left: px(GARAGE_MARGIN),
-            top: px(GARAGE_MARGIN),
-            width: px(PANEL_WIDTH),
-            max_width: percent(94),
-            row_gap: px(6),
+            left: px(46),
+            top: px(42),
+            width: px(698),
             flex_direction: FlexDirection::Column,
             display: Display::None,
             ..default()
@@ -281,32 +283,23 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
     .with_children(|c| {
         c.spawn(Node {
             align_items: AlignItems::Center,
-            column_gap: px(19),
-            margin: UiRect::bottom(px(13)),
+            justify_content: JustifyContent::SpaceBetween,
+            margin: UiRect::bottom(px(30)),
             ..default()
         })
         .with_children(|bar| {
             bar.spawn((
-                graphic(&art, [359., 144., 516., 82.]),
+                ImageNode::new(assets.load("alpine/wordmark.png")),
                 Node {
-                    width: px(219),
-                    height: px(35),
-                    ..default()
-                },
-            ));
-            bar.spawn((
-                text(&font, "/    GARAGE", 21., ACCENT),
-                Node {
-                    flex_grow: 1.,
+                    width: px(390),
+                    height: px(69),
                     ..default()
                 },
             ));
             row(bar, &font, None, Action::Key(KeyCode::KeyG), "Resume drive");
         });
-        c.spawn((Heading, text(&bold, "DRIVE SETUP", 57., Color::WHITE)));
         c.spawn(Node {
-            column_gap: px(4),
-            margin: UiRect::bottom(px(14)),
+            margin: UiRect::bottom(px(33)),
             ..default()
         })
         .with_children(|nav| {
@@ -321,210 +314,23 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
                 row(nav, &font, None, Action::Tab(p), name);
             }
         });
-        showroom::course(c, &font, &bold);
-        for (key, label) in [
-            (KeyCode::KeyR, "Road condition"),
-            (KeyCode::F3, "Controller"),
-            (KeyCode::F4, "Driving mode"),
-            (KeyCode::F5, "Binding profile"),
-        ] {
-            row(c, &font, Some(Page::Drive), Action::Key(key), label);
-        }
         c.spawn((
-            Meters,
             Node {
-                column_gap: px(10),
-                margin: UiRect::bottom(px(8)),
-                ..default()
-            },
-        ))
-        .with_children(|c| {
-            for (i, name) in ["Steering", "Throttle", "Brake", "Clutch", "Handbrake"]
-                .into_iter()
-                .enumerate()
-            {
-                c.spawn((
-                    Node {
-                        padding: UiRect::all(px(11)),
-                        flex_grow: 1.,
-                        flex_basis: px(0),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(6),
-                        ..default()
-                    },
-                    BackgroundColor(TILE),
-                ))
-                .with_children(|meter| {
-                    meter.spawn(text(&font, name, 17., PALE));
-                    meter.spawn((Reading(i), text(&font, "", 28., Color::WHITE)));
-                    meter
-                        .spawn((
-                            Node {
-                                height: px(5),
-                                width: percent(100),
-                                ..default()
-                            },
-                            BackgroundColor(Color::srgb(0.24, 0.27, 0.28)),
-                        ))
-                        .with_children(|track| {
-                            track.spawn((
-                                Fill(i),
-                                Node {
-                                    height: percent(100),
-                                    width: px(0),
-                                    ..default()
-                                },
-                                BackgroundColor(ACCENT),
-                            ));
-                        });
-                    if i != 0 {
-                        meter.spawn((Peak(i - 1), text(&font, "", 15., PALE)));
-                    }
-                });
-            }
-        });
-        c.spawn((
-            AxisGrid,
-            Node {
-                display: Display::None,
-                flex_wrap: FlexWrap::Wrap,
-                column_gap: px(5),
-                row_gap: px(5),
-                ..default()
-            },
-        ))
-        .with_children(|grid| {
-            for n in 0..64 {
-                grid.spawn((
-                    AxisCell(n),
-                    Node {
-                        width: percent(32.),
-                        padding: UiRect::all(px(8)),
-                        flex_direction: FlexDirection::Column,
-                        ..default()
-                    },
-                    BackgroundColor(TILE),
-                ))
-                .with_children(|cell| {
-                    cell.spawn((AxisName(n), text(&font, "", 15., PALE)));
-                    cell.spawn((AxisReading(n), text(&font, "", 22., Color::WHITE)));
-                });
-            }
-        });
-        c.spawn((
-            LiveInputs,
-            text(&font, "", 17., Color::WHITE),
-            Node {
-                display: Display::None,
-                ..default()
-            },
-        ));
-        for (key, label, _) in RESPONSE {
-            row(c, &font, Some(Page::Response), Action::Key(key), label);
-        }
-        for (page, controls) in [
-            (
-                Page::Drive,
-                [
-                    (KeyCode::KeyS, "Engine volume"),
-                    (KeyCode::KeyH, "Rev gauge"),
-                ],
-            ),
-            (
-                Page::Drive,
-                [(KeyCode::KeyO, "Rev LEDs"), (KeyCode::KeyY, "Gear display")],
-            ),
-            (
-                Page::Wheel,
-                [
-                    (KeyCode::KeyQ, "Throttle axis"),
-                    (KeyCode::F7, "Invert throttle"),
-                ],
-            ),
-            (
-                Page::Wheel,
-                [(KeyCode::KeyW, "Brake axis"), (KeyCode::F8, "Invert brake")],
-            ),
-            (
-                Page::Wheel,
-                [
-                    (KeyCode::KeyE, "Clutch axis"),
-                    (KeyCode::KeyI, "Invert clutch"),
-                ],
-            ),
-            (
-                Page::Wheel,
-                [
-                    (KeyCode::KeyM, "Handbrake axis"),
-                    (KeyCode::KeyN, "Invert handbrake"),
-                ],
-            ),
-            (
-                Page::Data,
-                [
-                    (KeyCode::Backquote, "Performance panel"),
-                    (KeyCode::Digit0, "Panel detail"),
-                ],
-            ),
-            (
-                Page::Data,
-                [(KeyCode::Digit1, "Steering"), (KeyCode::Digit2, "Throttle")],
-            ),
-            (
-                Page::Data,
-                [(KeyCode::Digit3, "Brake"), (KeyCode::Digit4, "Speed")],
-            ),
-            (
-                Page::Data,
-                [(KeyCode::Digit5, "Yaw"), (KeyCode::Digit6, "Slip")],
-            ),
-            (
-                Page::Data,
-                [(KeyCode::Digit7, "Force level"), (KeyCode::Digit8, "Gain")],
-            ),
-        ] {
-            c.spawn((
-                ControlPair(page),
-                Node {
-                    display: Display::Grid,
-                    grid_template_columns: vec![GridTrack::fr(1.), GridTrack::fr(1.)],
-                    column_gap: px(10),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect {
+                    left: px(30),
+                    right: px(30),
+                    bottom: px(12),
                     ..default()
                 },
-            ))
-            .with_children(|pair| {
-                for (key, label) in controls {
-                    row(pair, &font, Some(page), Action::Key(key), label);
-                }
-            });
-        }
-        for (page, key, label) in [
-            (Page::Base, KeyCode::KeyJ, "Driver setting"),
-            (Page::Base, KeyCode::Minus, "Decrease value"),
-            (Page::Base, KeyCode::Equal, "Increase value"),
-            (Page::Base, KeyCode::KeyV, "Apply to wheelbase"),
-            (Page::Wheel, KeyCode::Backspace, "Reset pedal peaks"),
-            (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
-            (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
-            (Page::Wheel, KeyCode::Enter, "Capture position"),
-            (Page::Response, KeyCode::KeyX, "Shift feel"),
-            (Page::Response, KeyCode::BracketLeft, "Reduce force gain"),
-            (Page::Response, KeyCode::BracketRight, "Increase force gain"),
-            (Page::Response, KeyCode::KeyF, "Solo effect"),
-            (Page::Data, KeyCode::KeyT, "Telemetry recording"),
-            (Page::Data, KeyCode::Digit9, "Record performance"),
-            (Page::Data, KeyCode::KeyU, "USB recording"),
-        ] {
-            row(c, &font, Some(page), Action::Key(key), label);
-        }
-        c.spawn((
-            Note,
-            text(&font, "", 17., PALE),
-            Node {
-                margin: UiRect::axes(px(0), px(8)),
+                border_radius: BorderRadius::all(px(22)),
                 ..default()
             },
-        ));
+            BackgroundColor(CREAM),
+        ))
+        .with_children(|c| {
+            settings_sheet(c, &font, &bold);
+        });
         row(
             c,
             &bold,
@@ -533,20 +339,232 @@ pub(super) fn setup(mut c: Commands, assets: Res<AssetServer>) {
             "START DRIVE",
         );
         c.spawn((
-            Help,
+            GuideText,
+            text(&font, "", 20., CREAM),
+            TextLayout::justify(Justify::Center),
             Node {
-                margin: UiRect::top(px(10)),
-                border: UiRect::left(px(2)),
-                padding: UiRect::axes(px(12), px(3)),
+                margin: UiRect::top(px(21)),
                 ..default()
             },
-            BorderColor::all(ACCENT),
-        ))
-        .with_children(|rail| {
-            rail.spawn((GuideText, text(&font, "", 17., PALE)));
-        });
+        ));
     });
 }
+
+fn settings_sheet(c: &mut ChildSpawnerCommands, font: &Handle<Font>, bold: &Handle<Font>) {
+    c.spawn((
+        Heading,
+        text(bold, "", 32., PINE),
+        Node {
+            margin: UiRect::vertical(px(12)),
+            ..default()
+        },
+    ));
+    showroom::course(c, font, &bold);
+    for (key, label) in [
+        (KeyCode::KeyR, "Road condition"),
+        (KeyCode::F3, "Controller"),
+        (KeyCode::F4, "Driving mode"),
+        (KeyCode::F5, "Binding profile"),
+    ] {
+        row(c, font, Some(Page::Drive), Action::Key(key), label);
+    }
+    c.spawn((
+        Meters,
+        Node {
+            column_gap: px(10),
+            margin: UiRect::bottom(px(8)),
+            ..default()
+        },
+    ))
+    .with_children(|c| {
+        for (i, name) in ["Steering", "Throttle", "Brake", "Clutch", "Handbrake"]
+            .into_iter()
+            .enumerate()
+        {
+            c.spawn((
+                Node {
+                    padding: UiRect::all(px(11)),
+                    flex_grow: 1.,
+                    flex_basis: px(0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(6),
+                    ..default()
+                },
+                BackgroundColor(PARCHMENT),
+            ))
+            .with_children(|meter| {
+                meter.spawn(text(font, name, 17., PINE));
+                meter.spawn((Reading(i), text(font, "", 28., PINE)));
+                meter
+                    .spawn((
+                        Node {
+                            height: px(5),
+                            width: percent(100),
+                            ..default()
+                        },
+                        BackgroundColor(PINE.with_alpha(0.2)),
+                    ))
+                    .with_children(|track| {
+                        track.spawn((
+                            Fill(i),
+                            Node {
+                                height: percent(100),
+                                width: px(0),
+                                ..default()
+                            },
+                            BackgroundColor(GOLD),
+                        ));
+                    });
+                if i != 0 {
+                    meter.spawn((Peak(i - 1), text(font, "", 15., PINE)));
+                }
+            });
+        }
+    });
+    c.spawn((
+        AxisGrid,
+        Node {
+            display: Display::None,
+            flex_wrap: FlexWrap::Wrap,
+            column_gap: px(5),
+            row_gap: px(5),
+            ..default()
+        },
+    ))
+    .with_children(|grid| {
+        for n in 0..64 {
+            grid.spawn((
+                AxisCell(n),
+                Node {
+                    width: percent(32.),
+                    padding: UiRect::all(px(8)),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                BackgroundColor(PARCHMENT),
+            ))
+            .with_children(|cell| {
+                cell.spawn((AxisName(n), text(font, "", 15., PINE)));
+                cell.spawn((AxisReading(n), text(font, "", 22., PINE)));
+            });
+        }
+    });
+    c.spawn((
+        LiveInputs,
+        text(font, "", 17., PINE),
+        Node {
+            display: Display::None,
+            ..default()
+        },
+    ));
+    for (key, label, _) in RESPONSE {
+        row(c, font, Some(Page::Response), Action::Key(key), label);
+    }
+    for (page, controls) in [
+        (
+            Page::Drive,
+            [
+                (KeyCode::KeyS, "Engine volume"),
+                (KeyCode::KeyH, "Rev gauge"),
+            ],
+        ),
+        (
+            Page::Drive,
+            [(KeyCode::KeyO, "Rev LEDs"), (KeyCode::KeyY, "Gear display")],
+        ),
+        (
+            Page::Wheel,
+            [
+                (KeyCode::KeyQ, "Throttle axis"),
+                (KeyCode::F7, "Invert throttle"),
+            ],
+        ),
+        (
+            Page::Wheel,
+            [(KeyCode::KeyW, "Brake axis"), (KeyCode::F8, "Invert brake")],
+        ),
+        (
+            Page::Wheel,
+            [
+                (KeyCode::KeyE, "Clutch axis"),
+                (KeyCode::KeyI, "Invert clutch"),
+            ],
+        ),
+        (
+            Page::Wheel,
+            [
+                (KeyCode::KeyM, "Handbrake axis"),
+                (KeyCode::KeyN, "Invert handbrake"),
+            ],
+        ),
+        (
+            Page::Data,
+            [
+                (KeyCode::Backquote, "Performance panel"),
+                (KeyCode::Digit0, "Panel detail"),
+            ],
+        ),
+        (
+            Page::Data,
+            [(KeyCode::Digit1, "Steering"), (KeyCode::Digit2, "Throttle")],
+        ),
+        (
+            Page::Data,
+            [(KeyCode::Digit3, "Brake"), (KeyCode::Digit4, "Speed")],
+        ),
+        (
+            Page::Data,
+            [(KeyCode::Digit5, "Yaw"), (KeyCode::Digit6, "Slip")],
+        ),
+        (
+            Page::Data,
+            [(KeyCode::Digit7, "Force level"), (KeyCode::Digit8, "Gain")],
+        ),
+    ] {
+        c.spawn((
+            ControlPair(page),
+            Node {
+                display: Display::Grid,
+                grid_template_columns: vec![GridTrack::fr(1.), GridTrack::fr(1.)],
+                column_gap: px(24),
+                ..default()
+            },
+        ))
+        .with_children(|pair| {
+            for (key, label) in controls {
+                row(pair, font, Some(page), Action::Key(key), label);
+            }
+        });
+    }
+    for (page, key, label) in [
+        (Page::Base, KeyCode::KeyJ, "Driver setting"),
+        (Page::Base, KeyCode::Minus, "Decrease value"),
+        (Page::Base, KeyCode::Equal, "Increase value"),
+        (Page::Base, KeyCode::KeyV, "Apply to wheelbase"),
+        (Page::Wheel, KeyCode::Backspace, "Reset pedal peaks"),
+        (Page::Wheel, KeyCode::KeyK, "Calibrate steering & pedals"),
+        (Page::Wheel, KeyCode::KeyP, "Bind shift paddles"),
+        (Page::Wheel, KeyCode::Enter, "Capture position"),
+        (Page::Response, KeyCode::KeyX, "Shift feel"),
+        (Page::Response, KeyCode::BracketLeft, "Reduce force gain"),
+        (Page::Response, KeyCode::BracketRight, "Increase force gain"),
+        (Page::Response, KeyCode::KeyF, "Solo effect"),
+        (Page::Data, KeyCode::KeyT, "Telemetry recording"),
+        (Page::Data, KeyCode::Digit9, "Record performance"),
+        (Page::Data, KeyCode::KeyU, "USB recording"),
+    ] {
+        row(c, font, Some(page), Action::Key(key), label);
+    }
+    c.spawn((
+        Note,
+        text(font, "", 17., PINE),
+        Node {
+            margin: UiRect::vertical(px(15)),
+            ..default()
+        },
+    ));
+}
+
 #[derive(Component)]
 pub(super) struct ControlPair(Page);
 fn binding(view: &View) -> bool {
@@ -588,6 +606,7 @@ pub(super) fn interact(
     w: Single<&Window, With<PrimaryWindow>>,
     mouse: Res<ButtonInput<MouseButton>>,
     k: Res<ButtonInput<KeyCode>>,
+    mut tabs: Query<(&TabLabel, &mut TextColor)>,
     mut rows: Query<(
         &Row,
         &ComputedNode,
@@ -654,37 +673,34 @@ pub(super) fn interact(
         let tab = matches!(row.1, Action::Tab(_));
         if tab && let Some(mut border) = border {
             *border = BorderColor::all(if active {
-                ACCENT
+                GOLD
             } else {
                 Color::srgba(0.63, 0.69, 0.77, 0.23)
             });
         }
-        bg.0 = if let Action::Paint(paint) = row.1 {
-            if v.paint == paint {
-                ACCENT
-            } else if hover {
-                Color::WHITE
-            } else {
-                Color::NONE
+        bg.0 = match row.1 {
+            Action::Paint(paint) if v.paint == paint => GOLD,
+            Action::Paint(_) if hover => CREAM,
+            Action::Tab(_) | Action::Paint(_) | Action::Key(KeyCode::KeyG) => {
+                if hover {
+                    CREAM.with_alpha(0.12)
+                } else {
+                    Color::NONE
+                }
             }
-        } else if matches!(row.1, Action::Key(KeyCode::F6 | KeyCode::KeyK)) {
-            if !enabled {
-                Color::srgb(0.43, 0.46, 0.5)
-            } else if hover {
-                Color::srgb(1., 0.88, 0.36)
-            } else {
-                ACCENT
+            Action::Key(KeyCode::F6 | KeyCode::KeyK) => {
+                if !enabled {
+                    PARCHMENT
+                } else if hover {
+                    Color::srgb_u8(255, 205, 98)
+                } else {
+                    GOLD
+                }
             }
-        } else if active {
-            Color::srgba(0.33, 0.30, 0.17, 0.78)
-        } else if hover {
-            Color::srgb(0.23, 0.29, 0.35)
-        } else if tab {
-            Color::NONE
-        } else if enabled {
-            TILE
-        } else {
-            PANEL
+            Action::Key(KeyCode::F2) if !hover => PARCHMENT,
+            _ if active => GOLD.with_alpha(0.4),
+            _ if hover => GOLD.with_alpha(0.22),
+            _ => Color::NONE,
         };
         if hover && mouse.just_pressed(MouseButton::Left) {
             match row.1 {
@@ -710,6 +726,9 @@ pub(super) fn interact(
                 Action::Key(key) => menu.clicked = Some(key),
             }
         }
+    }
+    for (tab, mut color) in &mut tabs {
+        color.0 = if tab.0 == menu.page { GOLD } else { CREAM };
     }
     let clicked = menu.clicked;
     let pressed = |key| k.just_pressed(key) || clicked == Some(key);
@@ -825,6 +844,7 @@ pub(super) fn layout(
             Option<&Hud>,
             Option<&race_hud::RevGauge>,
             Option<&StatusPanel>,
+            Option<&Heading>,
         ),
         Or<(
             With<Panel>,
@@ -832,25 +852,23 @@ pub(super) fn layout(
             With<ControlPair>,
             With<Hud>,
             With<StatusPanel>,
+            With<Heading>,
         )>,
     >,
 ) {
-    let target_scale = if v.garage {
-        (w.height() / (GARAGE_FRAME_HEIGHT + 2. * GARAGE_MARGIN))
-            .min(w.width() / 1730.)
-            .clamp(0.42, 1.3)
-    } else {
-        (w.height() / 900.).min(w.width() / 1280.).clamp(0.55, 1.15)
-    };
+    let target_scale = (w.height() / 1080.).min(w.width() / 1920.).max(0.1);
     // Avoid invalidating the UI layout on every driving frame.
     if scale.0 != target_scale {
         scale.0 = target_scale;
     }
-    for (mut node, p, row, pair, h, gauge, status) in &mut nodes {
-        let show = if p.is_some() {
+    for (mut node, p, row, pair, h, gauge, status, heading) in &mut nodes {
+        let show = if heading.is_some() {
+            menu.page != Page::Drive
+        } else if p.is_some() {
             v.garage
         } else if h.is_some() || status.is_some() {
-            !v.garage
+            !v.title
+                && !v.garage
                 && gauge.is_none_or(|g| *g == v.rev_gauge)
                 && (!v.clean || (status.is_some() && session.armed))
         } else if let Some(pair) = pair {
@@ -886,13 +904,13 @@ pub(super) fn labels(
     let Some(set) = &v.settings else { return };
     for (mut txt, value, head, note) in &mut texts {
         let mut val = if head.is_some() {
-            menu.page.title().to_uppercase()
+            menu.page.title().to_owned()
         } else if let Some(Value(Action::Key(key))) = value {
             match key {
                 KeyCode::KeyH => v.rev_gauge.label().into(),
                 KeyCode::KeyS => format!("{}%", v.engine_volume),
                 KeyCode::KeyR if s.opts.legacy_physics => "Legacy physics".into(),
-                KeyCode::F2 => set.value(*key).to_uppercase(),
+                KeyCode::F2 => set.value(*key),
                 KeyCode::KeyO
                 | KeyCode::KeyY
                 | KeyCode::KeyR
@@ -1110,7 +1128,7 @@ pub(super) fn labels(
                 val.push('\n');
             }
             val.push_str(&format!(
-                "Active profile {} · {:?} · Gain {}% · {}",
+                "Profile {}    /    {:?}    /    Gain {}%    /    {}",
                 s.opts.profile, s.backend, s.opts.gain, state
             ));
         }
@@ -1328,13 +1346,18 @@ pub(super) fn guide(
     if !v.garage {
         return;
     }
-    let body=match menu.page{
-        Page::Response=>{let (_,name,help)=RESPONSE.iter().find(|r|Some(r.0)==menu.selected).unwrap_or(&RESPONSE[0]);format!("{name}  ·  {help}\nClick a range to set its value. Use up/down to select and left/right to adjust.")},
-        Page::Drive=>"Starting a new drive ends this session. Resume drive keeps the current course and conditions.".into(),
-        Page::Wheel=>"Turn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
-        Page::Signals=>"Each channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
-        Page::Base=>"Changes take effect on the base when you apply them. The game then reads the value back from the driver.".into(),
-        Page::Data=>"Choose which signals to log. USB recording requires a readable monitor for the selected wheel.".into()
+    let body = match menu.page {
+        Page::Response => {
+            let (_, name, help) = RESPONSE.iter()
+                .find(|r| Some(r.0) == menu.selected)
+                .unwrap_or(&RESPONSE[0]);
+            format!("{name}  /  {help}\nClick a range or use Up/Down to select and Left/Right to adjust.")
+        },
+        Page::Drive => "Starting a new drive ends the current session.".into(),
+        Page::Wheel => "Turn the wheel and press each pedal separately. Watch the meters before calibrating or binding your paddles.".into(),
+        Page::Signals => "Each channel shows its raw value and reported range. Move one physical control at a time to identify its axis.".into(),
+        Page::Base => "Changes take effect on the base when you apply them. The game then reads the value back from the driver.".into(),
+        Page::Data => "Choose which signals to log. USB recording requires a readable monitor for the selected wheel.".into()
     };
     if caption.0 != body {
         caption.0 = body;

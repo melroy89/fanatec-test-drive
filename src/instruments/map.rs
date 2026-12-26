@@ -1,6 +1,7 @@
 //! Antialiased centreline and timing marks, shared by the HUD and course selector.
 use super::*;
-use crate::visual::{View, graphic};
+use crate::visual::{View, club::*, graphic};
+use bevy::{render::render_resource::AsBindGroup, shader::ShaderRef};
 use drive_sim::{geometry::STATIONS, physics::RoadCondition};
 
 const SIZE: f32 = 200.;
@@ -15,11 +16,11 @@ const TRACKS: [Track; 5] = [
 
 pub(crate) fn course_name(track: Track) -> &'static str {
     match track {
-        Track::Circuit => "Alpine circuit",
-        Track::Classic => "Classic circuit",
-        Track::ClubOval => "Club oval",
-        Track::Handling => "Handling course",
-        Track::Proving => "Proving straight",
+        Track::Circuit => "Alpine Circuit",
+        Track::Classic => "Classic Circuit",
+        Track::ClubOval => "Club Oval",
+        Track::Handling => "Handling Course",
+        Track::Proving => "Proving Straight",
     }
 }
 
@@ -60,7 +61,33 @@ fn plan([x, z]: [f64; 2]) -> Vec2 {
     Vec2::new(x as f32, -z as f32)
 }
 
-fn route(track: Track) -> (Projection, Image, f32) {
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub(crate) struct CourseProgress {
+    #[texture(0)]
+    #[sampler(1)]
+    route: Handle<Image>,
+    #[uniform(2)]
+    fraction: f32,
+    #[uniform(3)]
+    ink: Vec4,
+}
+
+impl UiMaterial for CourseProgress {
+    fn fragment_shader() -> ShaderRef {
+        "shaders/course_progress.wgsl".into()
+    }
+}
+
+fn fraction(track: Track, station: f64) -> f32 {
+    // Small negative offsets at rest belong to the start, not the end of lap one.
+    if track.open_lane() {
+        (station / LENGTH).clamp(0., 1.) as f32
+    } else {
+        (station.max(0.).rem_euclid(LENGTH) / LENGTH) as f32
+    }
+}
+
+fn route(track: Track, progress: bool) -> (Projection, Image, f32) {
     let step = LENGTH / STATIONS as f64;
     let points: Vec<_> = (0..=STATIONS)
         .map(|i| plan(point(track, i as f64 * step)))
@@ -75,7 +102,11 @@ fn route(track: Track) -> (Projection, Image, f32) {
         },
         TextureDimension::D2,
         &[0; 4],
-        TextureFormat::Rgba8UnormSrgb,
+        if progress {
+            TextureFormat::Rgba8Unorm
+        } else {
+            TextureFormat::Rgba8UnormSrgb
+        },
         RenderAssetUsages::RENDER_WORLD,
     );
     let data = image.data.as_mut().unwrap();
@@ -94,11 +125,19 @@ fn route(track: Track) -> (Projection, Image, f32) {
             }
         }
     };
+    // Only the active course needs this mask. Upload it once and move the
+    // boundary with one uniform instead of repainting the map every tick.
+    if progress {
+        for i in 0..=STATIONS {
+            disc(i, 2.2, [(i * 255 / STATIONS) as u8, 0, 0, 255]);
+        }
+        return (projection, image, distance);
+    }
     for (radius, color) in [
         (5.0, [3, 7, 10, 120]),
-        (4.0, [7, 12, 16, 245]),
+        (4.0, [16, 41, 50, 245]),
         (2.4, [208, 219, 224, 255]),
-        (1.7, [250, 252, 252, 255]),
+        (1.7, [255, 244, 217, 255]),
     ] {
         for i in 0..points.len() {
             disc(i, radius, color);
@@ -113,7 +152,7 @@ fn route(track: Track) -> (Projection, Image, f32) {
                 i,
                 if gate { 4. } else { 2.3 },
                 if gate {
-                    [255, 202, 22, 255]
+                    [255, 182, 39, 255]
                 } else {
                     [212, 223, 227, 255]
                 },
@@ -153,9 +192,10 @@ pub(crate) fn setup_map(
     session: NonSend<Session>,
     assets: Res<AssetServer>,
     mut images: ResMut<Assets<Image>>,
+    mut progress: ResMut<Assets<CourseProgress>>,
 ) {
     let maps = CourseMaps(TRACKS.map(|track| {
-        let (projection, image, distance) = route(track);
+        let (projection, image, distance) = route(track, false);
         Route {
             track,
             projection,
@@ -164,6 +204,11 @@ pub(crate) fn setup_map(
         }
     }));
     let track = session.car.track;
+    let trace = progress.add(CourseProgress {
+        route: images.add(route(track, true).1),
+        fraction: 0.,
+        ink: GOLD.to_linear().to_vec4(),
+    });
     let art = assets.load("alpine/hud.ktx2");
     let surface = road_name(session.road()).to_uppercase();
     commands
@@ -171,10 +216,10 @@ pub(crate) fn setup_map(
             MapPanel,
             Node {
                 position_type: PositionType::Absolute,
-                left: px(18),
-                bottom: px(28),
+                left: px(46),
+                bottom: px(42),
                 width: px(224),
-                height: px(234),
+                height: px(246),
                 align_items: AlignItems::Center,
                 flex_direction: FlexDirection::Column,
                 ..default()
@@ -201,6 +246,15 @@ pub(crate) fn setup_map(
                 },
             ))
             .with_children(|overlay| {
+                overlay.spawn((
+                    MaterialNode(trace),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: px(SIZE),
+                        height: px(SIZE),
+                        ..default()
+                    },
+                ));
                 for (marker, color) in [
                     (Marker::Ghost, Color::srgb(0.34, 0.88, 1.)),
                     (Marker::Lead, Color::srgb(1., 0.27, 0.12)),
@@ -234,35 +288,29 @@ pub(crate) fn setup_map(
             c.spawn((
                 Node {
                     margin: UiRect::top(px(6)),
+                    border_radius: BorderRadius::MAX,
+                    padding: UiRect::horizontal(px(9)),
                     align_items: AlignItems::Center,
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.025, 0.04, 0.06, 0.83)),
+                BackgroundColor(PINE.with_alpha(0.94)),
             ))
             .with_children(|tag| {
                 for (text, face, tint) in [
-                    (
-                        course_name(track).to_uppercase(),
-                        "alpine/BarlowSemiCondensed-ExtraBoldItalic.ttf",
-                        Color::WHITE,
-                    ),
-                    (
-                        surface,
-                        "alpine/BarlowSemiCondensed-SemiBold.ttf",
-                        Color::srgb(1., 0.79, 0.08),
-                    ),
+                    (course_name(track).to_uppercase(), LABEL, CREAM),
+                    (surface, LABEL, GOLD),
                 ] {
                     tag.spawn((
                         Text::new(text),
                         TextFont {
                             font: assets.load(face).into(),
-                            font_size: FontSize::Px(15.),
+                            font_size: FontSize::Px(19.),
                             ..default()
                         },
                         TextColor(tint),
                         TextLayout::no_wrap(),
                         Node {
-                            padding: UiRect::axes(px(8), px(4)),
+                            padding: UiRect::axes(px(8), px(8)),
                             ..default()
                         },
                     ));
@@ -277,13 +325,23 @@ pub(crate) fn update_map(
     session: NonSend<Session>,
     view: Res<View>,
     mut panel: Single<&mut Node, (With<MapPanel>, Without<Marker>)>,
+    trace: Single<&MaterialNode<CourseProgress>>,
+    mut progress: ResMut<Assets<CourseProgress>>,
     mut markers: Query<(&Marker, &mut Node, &mut UiTransform)>,
 ) {
-    if view.garage || view.engineering || view.clean {
+    if view.title || view.garage || view.engineering || view.clean {
         panel.display = Display::None;
         return;
     }
     panel.display = Display::Flex;
+    let position = fraction(session.car.track, session.car.s);
+    if progress
+        .get(&trace.0)
+        .is_some_and(|p| p.fraction != position)
+        && let Some(mut material) = progress.get_mut(&trace.0)
+    {
+        material.fraction = position;
+    }
     let map = &maps.get(session.car.track).projection;
     let car_pixel = |car: &Car| map.pixel(plan(world(car.track, car.s, car.x)));
     for (marker, mut node, mut transform) in &mut markers {
@@ -319,9 +377,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn progress_wraps_on_circuits_and_stops_at_the_end_of_a_lane() {
+        assert_eq!(fraction(Track::Circuit, -0.01), 0.);
+        assert_eq!(fraction(Track::Circuit, 1.25 * LENGTH), 0.25);
+        assert_eq!(fraction(Track::Proving, 1.25 * LENGTH), 1.);
+        assert_eq!(fraction(Track::Handling, -1.), 0.);
+    }
+
+    #[test]
     fn route_fits_entire_course_and_marks_both_ends_of_open_lanes() {
         for track in TRACKS {
-            let (projection, image, metres) = route(track);
+            let (projection, image, metres) = route(track, false);
             assert!(metres.is_finite() && metres > 400.);
             let data = image.data.unwrap();
             for i in 0..=STATIONS {
@@ -331,7 +397,7 @@ mod tests {
                 let index = 4 * (pixel.y as usize * RESOLUTION as usize + pixel.x as usize);
                 assert_eq!(data[index + 3], 255);
                 if i == 0 || (i == STATIONS && track.open_lane()) {
-                    assert_eq!(&data[index..index + 3], &[255, 202, 22]);
+                    assert_eq!(&data[index..index + 3], &[255, 182, 39]);
                 }
             }
         }

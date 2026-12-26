@@ -1,15 +1,10 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/wordmark-dark.svg">
-    <img src="docs/wordmark-light.svg" alt="Fanatec Test Drive" width="460">
-  </picture>
-</p>
+![Fanatec Test Drive](docs/banner.svg)
 
 <p align="center">A Linux time trial for Fanatec wheels and keyboards.</p>
 
 Take on five courses, from the icy patches of Alpine to the sweeping turns of Club Oval. Record a lap, then race your ghost to see where you can gain time.
 
-![Chase view from the Alpine starting grid](docs/alpine-circuit.jpg)
+![Lap two at the Alpine Sweeper, 1.03 seconds ahead of the best lap](docs/timed-lap.jpg)
 
 ## Start driving
 
@@ -19,6 +14,8 @@ From the extracted Linux package, run:
 ./fanatec-test-drive play
 ```
 
+Press **Enter** or click **Press Enter to Drive** on the [Alpine Club title screen](docs/title.png) to reach the [starting grid](docs/alpine-circuit.jpg). Press **G** on the title screen to open the garage first. The lap clock and wheel forces stay idle while the title is visible. Use `play --skip-title` for a direct start.
+
 A connected Fanatec wheel starts with force feedback at 75% game gain if supported. On the keyboard, use **↑ / ↓** for throttle and brake and **← / →** to steer. Gears shift automatically until you use a bound paddle.
 
 Press **G** for the garage, **R** to recover to the track, or **Esc** to finish. Press **~** to toggle the FPS and frame-time graphs.
@@ -27,7 +24,7 @@ Press **G** for the garage, **R** to recover to the track, or **Esc** to finish.
 
 Open the garage and press **K** to calibrate steering, throttle and brake. Follow the prompts and press **Enter** to capture each position. Press **P** to bind your shift paddles. The game saves these settings to the active wheel profile.
 
-On **Wheel**, check the [live pedal meters](docs/wheel-garage.jpg) and invert any pedal that reads backwards. On [**Response**](docs/game-response.jpg), lower **Full brake at** if you want full braking with less pressure. On **Drive**, choose a course or controller and press **F6** to start.
+On **Wheel**, check the [live pedal meters](docs/wheel-garage.jpg) and invert any pedal that reads backwards. On **Response**, lower [**Full brake at**](docs/game-response.jpg) if you want full braking with less pressure. On **Drive**, choose a course or controller and press **F6** to start.
 
 ## Choose a course
 
@@ -173,6 +170,8 @@ target/headless/release/fanatec-test-drive run --headless
 ```
 
 For hardware scenarios, USB capture commands and measured CSL DD results, see the [driver testing guide](COVERAGE.md). Bundled models and materials are listed in the [asset credits](assets/SOURCES.md).
+
+The [Alpine Club design guide](docs/alpine-club/README.md) covers the colour palette, lettering, garage and driving HUD.
 
 ### Optional engine recordings
 

@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="240" viewBox="0 0 1000 240" role="img" aria-labelledby="title description">
+  <title id="title">Alpine Club colour palette</title>
+  <desc id="description">The four main colours are Pine, Cream, Gold and Vermilion. The smaller swatches are for the garage, landscape and lap delta.</desc>
+  <style>
+    text { font-family: Lato, Arial, sans-serif; font-weight: 900; font-size: 25px; }
+    .hex { font-family: monospace; font-weight: bold; font-size: 21px; }
+    .secondary text { font-size: 19px; }
+  </style>
+  <g fill="#FFF4D9">
+    <rect width="250" height="144" fill="#102932"/>
+    <text x="22" y="79">Pine</text>
+    <text x="22" y="113" class="hex">#102932</text>
+  </g>
+  <g fill="#102932">
+    <rect x="250" width="250" height="144" fill="#FFF4D9"/>
+    <text x="272" y="79">Cream</text>
+    <text x="272" y="113" class="hex">#FFF4D9</text>
+    <rect x="500" width="250" height="144" fill="#FFB627"/>
+    <text x="522" y="79">Gold</text>
+    <text x="522" y="113" class="hex">#FFB627</text>
+    <rect x="750" width="250" height="144" fill="#EE4932"/>
+    <text x="772" y="79">Vermilion</text>
+    <text x="772" y="113" class="hex">#EE4932</text>
+  </g>
+  <g class="secondary" fill="#102932">
+    <rect y="144" width="200" height="96" fill="#F9E9C5"/>
+    <text x="22" y="184">Parchment</text>
+    <text x="22" y="212" class="hex">#F9E9C5</text>
+    <rect x="200" y="144" width="200" height="96" fill="#E8983C"/>
+    <text x="222" y="184">Ochre</text>
+    <text x="222" y="212" class="hex">#E8983C</text>
+    <g fill="#FFF4D9">
+      <rect x="400" y="144" width="200" height="96" fill="#AC4932"/>
+      <text x="422" y="184">Rust</text>
+      <text x="422" y="212" class="hex">#AC4932</text>
+      <rect x="600" y="144" width="200" height="96" fill="#30606A"/>
+      <text x="622" y="184">Spruce</text>
+      <text x="622" y="212" class="hex">#30606A</text>
+    </g>
+    <rect x="800" y="144" width="200" height="96" fill="#74F9B5"/>
+    <text x="822" y="184">Mint</text>
+    <text x="822" y="212" class="hex">#74F9B5</text>
+  </g>
+</svg>

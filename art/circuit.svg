@@ -1,62 +1,91 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="2048" height="1024" viewBox="0 0 2048 1024">
-  <!-- Trackside sign sheet. Use the two bundled Barlow Semi Condensed faces. -->
+  <title>Alpine Club circuit signs</title>
+  <!-- Four 256 px rows. Keep the crops in sync with Print in src/circuit_art/paddock.rs. -->
   <defs>
-    <linearGradient id="carbon" x2="0.14" y2="1">
-      <stop stop-color="#172635"/>
-      <stop offset="1" stop-color="#091119"/>
-    </linearGradient>
-    <pattern id="ribs" width="22" height="22" patternUnits="userSpaceOnUse" patternTransform="skewX(-31)">
-      <path d="M1 0v22" stroke="#92afbf" stroke-width="2" opacity=".18"/>
-    </pattern>
-    <g id="summit">
-      <path d="M0 128 110 0h44L44 128zM67 128l75-87 36 87h-40l-9-24-20 24z" fill="#ffca16"/>
-      <path d="m166 0 54 128h-29L149 20z" fill="#f3f6f7"/>
-    </g>
-    <g id="flashes" fill="#ffca16">
-      <path d="M0 0h115L29 168H0zM140 0h37L91 168H54zM196 0h14l-86 168h-14z"/>
-    </g>
-    <g id="chevron"><path d="M0 0h101l93 128-93 128H0l93-128z"/></g>
     <style>
-    text {font-family:'Barlow Semi Condensed';font-weight:800;font-style:italic;fill:#f4f7f8}
-    .wide {font-weight:600;font-style:normal;letter-spacing:7px}
-    .amber {fill:#ffca16}
-    .black {fill:#091119}
+      text { font-family: 'Lato'; font-weight: 900; fill: #fff4d9 }
+      .gold { fill: #ffb627 }
     </style>
-  </defs>
-  <rect width="2048" height="1024" fill="url(#carbon)"/>
-  <rect width="2048" height="256" fill="url(#ribs)"/>
-  <g transform="translate(0 0)">
-    <use xlink:href="#flashes" transform="scale(1.45 1.53)"/>
-    <use xlink:href="#flashes" transform="translate(2048 256) scale(-1.45 -1.53)"/>
-    <use xlink:href="#summit" transform="translate(345 55) scale(1.12)"/>
-    <text x="634" y="194" font-size="192" letter-spacing="3">ALPINE</text>
-    <path d="m1232 53-30 143" stroke="#738599" stroke-width="5"/>
-    <text x="1273" y="113" class="wide amber" font-size="76">TEST</text>
-    <text x="1259" y="194" class="wide" font-size="85">CIRCUIT</text>
-  </g>
-  <g transform="translate(0 256)">
-    <use xlink:href="#summit" transform="translate(74 60) scale(1.07)"/>
-    <text x="340" y="200" font-size="210">ALPINE</text>
-    <rect x="1024" width="1024" height="256" fill="#ffca16"/>
-    <g fill="#0c1921">
-      <use xlink:href="#chevron" x="1054"/><use xlink:href="#chevron" x="1310"/>
-      <use xlink:href="#chevron" x="1566"/><use xlink:href="#chevron" x="1822"/>
+    <!-- Mountain badge with a heavier rim for small signs. -->
+    <g id="badge">
+      <circle cx="52" cy="50" r="48" fill="#102932" stroke="#fff4d9" stroke-width="4"/>
+      <path d="M12 47A40 40 0 0 1 92 47Z" fill="#ffb627"/>
+      <circle cx="67" cy="31" r="9" fill="#fff4d9"/>
+      <path d="M13 46L34 26L42 34L51 22L74 46L79 39L94 48Z" fill="#102932"/>
+      <path d="M22 44L34 30L39 35L33 33ZM37 44L51 26L65 42L51 34L47 38L47 33Z" fill="#fff4d9"/>
+      <path d="M12 50H92L91 56H13Z" fill="#ee4932"/>
+      <path d="M14 59H90L87 65H17Z" fill="#ffb627"/>
+      <path d="M55 46C34 55 82 56 48 67Q31 72 26 80Q34 87 46 90C43 76 81 72 71 59C65 53 47 51 58 46Z" fill="#102932"/>
+      <path d="M55 46C39 55 86 55 53 69Q35 76 30 85L47 89C43 76 76 71 68 60C61 52 47 51 57 46Z" fill="#fff4d9"/>
     </g>
+    <!-- Slab lettering shared with the Test Drive wordmark. -->
+    <path id="E" d="M0 0H42V16H32L30 10H18V20H31V29H18V40H30L32 34H42V50H0V40H5V10H0Z"/>
+    <path id="I" d="M0 0H24V10H19V40H24V50H0V40H5V10H0Z"/>
+    <path id="T" d="M0 0H44V18H35L33 10H29V40H34V50H10V40H15V10H11L9 18H0Z"/>
+    <g id="alpine" fill="#fff4d9" fill-rule="evenodd" transform="skewX(-5)">
+      <path d="M0 40H5L17 0H37L49 40H54V50H30V40H35L34 35H19L18 40H23V50H0ZM21 25H32L27 8Z"/>
+      <path transform="translate(57)" d="M0 0H24V10H19V40H31L33 30H43V50H0V40H5V10H0Z"/>
+      <path transform="translate(103)" d="M0 0H27Q46 0 46 17Q46 34 27 34H19V40H25V50H0V40H5V10H0ZM19 10V24H25Q32 24 32 17Q32 10 25 10Z"/>
+      <use xlink:href="#I" x="152"/>
+      <path transform="translate(180)" d="M0 0H20L36 27V10H31V0H53V10H48V50H34L17 22V40H22V50H0V40H5V10H0Z"/>
+      <use xlink:href="#E" x="236"/>
+    </g>
+    <g id="drive" fill="#102932" fill-rule="evenodd" transform="skewX(-5)">
+      <use xlink:href="#T"/>
+      <use xlink:href="#E" x="47"/>
+      <path transform="translate(92)" d="M39 2V16H29L27 11Q12 8 13 14C13 21 41 16 41 34Q41 55 1 49V33H11L13 39Q29 42 28 36C28 29 0 34 0 16Q0 -5 39 2Z"/>
+      <use xlink:href="#T" x="135"/>
+      <path transform="translate(204)" d="M0 0H23Q47 0 47 25T23 50H0V40H5V10H0ZM18 10V40H22Q33 40 33 25T22 10Z"/>
+      <path transform="translate(254)" d="M0 0H28Q45 0 45 15Q45 25 36 28L42 40H48V50H32L22 30H18V40H22V50H0V40H5V10H0ZM18 10V21H25Q32 21 32 15Q32 10 25 10Z"/>
+      <use xlink:href="#I" x="305"/>
+      <path transform="translate(332)" d="M0 0H23V10H18L26 37L33 10H28V0H50V10H46L33 50H17L4 10H0Z"/>
+      <use xlink:href="#E" x="385"/>
+    </g>
+    <g id="ridge">
+      <path d="M0 0H338L420 256H0Z" fill="#ffb627"/>
+      <path d="M0 123L83 67L142 105L238 28L305 96L331 80L394 175L420 256H0Z" fill="#e8983c"/>
+      <path d="M0 164L95 99L152 139L239 55L350 163L380 144L420 256H0Z" fill="#ac4932"/>
+      <path d="M155 136L239 55L291 105L246 80L232 94L234 77L194 116L202 98Z" fill="#fff4d9"/>
+      <path d="M0 118L109 180L167 151L292 221L381 185L420 256H0Z" fill="#30606a"/>
+      <path d="M0 163L126 221L202 195L283 238L376 205L420 256H0Z" fill="#102932"/>
+      <path d="M338 0H364L446 256H420Z" fill="#ee4932"/>
+    </g>
+    <path id="chevron" d="M0 0H105L198 128L105 256H0L93 128Z" fill="#102932"/>
+    <path id="arrow" d="M0 62H306L244 0H324L410 86L324 172H244L306 110H0Z" fill="#ffb627"/>
+  </defs>
+
+  <rect width="2048" height="1024" fill="#102932"/>
+  <g id="timing-bridge">
+    <use xlink:href="#ridge"/>
+    <use xlink:href="#ridge" transform="translate(2048) scale(-1 1)"/>
+    <use xlink:href="#badge" transform="translate(459 21) scale(2.14)"/>
+    <use xlink:href="#alpine" transform="translate(725 49) scale(2.03 3.16)"/>
+    <text class="gold" transform="translate(1323 115) scale(.8 1)" font-size="108" letter-spacing="9">TEST</text>
+    <text transform="translate(1323 206) scale(.8 1)" font-size="82">CIRCUIT</text>
   </g>
+
+  <g id="fence-boards" transform="translate(0 256)">
+    <use xlink:href="#badge" transform="translate(32 21) scale(2.14)"/>
+    <use xlink:href="#alpine" transform="translate(300 48) scale(2.48 3.2)"/>
+    <rect x="1024" width="1024" height="256" fill="#ffb627"/>
+    <use xlink:href="#chevron" x="1053"/>
+    <use xlink:href="#chevron" x="1309"/>
+    <use xlink:href="#chevron" x="1565"/>
+    <use xlink:href="#chevron" x="1821"/>
+  </g>
+
   <g transform="translate(0 512)">
-    <rect width="1024" height="256" fill="#ffca16"/>
-    <text x="92" y="192" class="black" font-size="184">TEST DRIVE</text>
-    <rect x="1024" width="1024" height="256" fill="url(#ribs)"/>
-    <text x="1104" y="189" font-size="182">PIT LANE</text>
-    <path d="M1780 111h120l-47-48h56l67 66-67 66h-56l47-48h-120z" fill="#ffca16"/>
+    <rect width="1024" height="256" fill="#ffb627"/>
+    <use xlink:href="#drive" transform="translate(55 55) scale(2.17 2.92)"/>
+    <text transform="translate(1076 193) scale(.86 1)" font-size="180">PIT LANE</text>
+    <use xlink:href="#arrow" transform="translate(1795 55) scale(.51 .85)"/>
   </g>
+
   <g transform="translate(0 768)">
-    <rect width="1024" height="256" fill="url(#ribs)"/>
-    <use xlink:href="#summit" transform="translate(57 63)"/>
-    <text x="348" y="115" font-size="88" class="wide">CIRCUIT</text>
-    <text x="348" y="203" font-size="88" class="wide amber">OPERATIONS</text>
-    <use xlink:href="#summit" transform="translate(1110 28) scale(1.55)"/>
-    <rect x="1536" width="512" height="256" fill="#121c28"/>
-    <path d="M1580 107h319l-62-61h74l84 82-84 82h-74l62-61h-319z" fill="#ffca16"/>
+    <use xlink:href="#badge" transform="translate(32 21) scale(2.14)"/>
+    <text x="295" y="112" font-size="109" letter-spacing="7">CIRCUIT</text>
+    <text x="295" y="211" class="gold" font-size="101">OPERATIONS</text>
+    <use xlink:href="#badge" transform="translate(1165 17) scale(2.22)"/>
+    <use xlink:href="#arrow" x="1587" y="42"/>
   </g>
 </svg>

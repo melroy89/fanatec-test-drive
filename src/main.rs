@@ -145,6 +145,9 @@ struct Options {
     /// Open the graphical garage when the game starts.
     #[arg(long, conflicts_with = "headless")]
     garage: bool,
+    /// Start a manual drive immediately, bypassing the title screen.
+    #[arg(long)]
+    skip_title: bool,
     #[arg(long)]
     pilot: bool,
     #[arg(long)]

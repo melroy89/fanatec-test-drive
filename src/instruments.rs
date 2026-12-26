@@ -247,7 +247,7 @@ pub(super) fn graph(
 }
 
 mod map;
-pub(crate) use map::{CourseMaps, course_name, road_name, setup_map, update_map};
+pub(crate) use map::{CourseMaps, CourseProgress, course_name, road_name, setup_map, update_map};
 
 #[cfg(test)]
 mod tests {

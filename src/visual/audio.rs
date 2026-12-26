@@ -208,7 +208,7 @@ fn publish(mut controls: ResMut<Controls>, s: NonSend<Session>, view: Res<View>)
         }
         controls.tick = Some(s.car.tick);
     }
-    let active = !s.done && !view.garage && !view.paused_for_focus;
+    let active = !s.done && !view.title && !view.garage && !view.paused_for_focus;
     let level = tyre_level(&s, &view, controls.generation);
     let road = s
         .car

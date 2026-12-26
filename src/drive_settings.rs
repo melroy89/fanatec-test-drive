@@ -447,6 +447,7 @@ impl Settings {
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args([
             "play",
+            "--skip-title",
             "--track",
             self.track.to_possible_value().unwrap().get_name(),
             "--gain",

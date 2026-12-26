@@ -1,0 +1,66 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="752" height="672" viewBox="-208 -168 376 336" font-weight="900">
+  <circle cx="0" cy="0" r="166" fill="#102932"/>
+  <circle cx="0" cy="0" r="161" fill="none" stroke="#fff4d9" stroke-width="3"/>
+  <circle cx="0" cy="0" r="154" fill="none" stroke="#446064" stroke-width="1.5"/>
+  <path d="M142,-8.695e-15A142 142 0 0 1 100.409,100.409" fill-rule="evenodd" fill="none" stroke="#ee4932" stroke-width="16"/>
+  <path d="M131.191,-54.341A142 142 0 0 1 141.978,-2.478" fill-rule="evenodd" fill="none" stroke="#ffb627" stroke-width="16"/>
+  <path d="M-106.066 106.066L-91.924 91.924" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="-79.903" y="87.903" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">0</text>
+  <path d="M-117.798 92.864L-110.73 87.292" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-127.896 78.375L-120.222 73.672" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-136.221 62.799L-128.048 59.031" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-142.658 46.353L-134.099 43.571" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-147.118 29.264L-127.502 25.362" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="-110.829" y="30.045" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">1</text>
+  <path d="M-149.538 11.769L-140.565 11.063" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-149.884 -5.889L-140.891 -5.536" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-148.153 -23.465L-139.264 -22.057" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-144.368 -40.716L-135.706 -38.273" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-138.582 -57.403L-120.104 -49.749" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="-104.398" y="-35.243" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">2</text>
+  <path d="M-130.874 -73.293L-123.022 -68.896" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-121.353 -88.168L-114.071 -82.878" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-110.148 -101.82L-103.539 -95.711" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-97.417 -114.061L-91.572 -107.217" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-83.336 -124.72L-72.224 -108.091" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="-62.779" y="-85.956" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">3</text>
+  <path d="M-68.099 -133.651L-64.013 -125.632" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-51.918 -140.729L-48.803 -132.285" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-35.017 -145.855L-32.916 -137.104" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M-17.631 -148.96L-16.573 -140.023" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M0 -150L0 -130" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="0" y="-105" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">4</text>
+  <path d="M17.631 -148.96L16.573 -140.023" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M35.017 -145.855L32.916 -137.104" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M51.918 -140.729L48.803 -132.285" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M68.099 -133.651L64.013 -125.632" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M83.336 -124.72L72.224 -108.091" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="62.779" y="-85.956" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">5</text>
+  <path d="M97.417 -114.061L91.572 -107.217" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M110.148 -101.82L103.539 -95.711" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M121.353 -88.168L114.071 -82.878" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M130.874 -73.293L123.022 -68.896" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M138.582 -57.403L120.104 -49.749" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="104.398" y="-35.243" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">6</text>
+  <path d="M144.368 -40.716L135.706 -38.273" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M148.153 -23.465L139.264 -22.057" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M149.884 -5.889L140.891 -5.536" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M149.538 11.769L140.565 11.063" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M147.118 29.264L127.502 25.362" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="110.829" y="30.045" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">7</text>
+  <path d="M142.658 46.353L134.099 43.571" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M136.221 62.799L128.048 59.031" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M127.896 78.375L120.222 73.672" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M117.798 92.864L110.73 87.292" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="2"/>
+  <path d="M106.066 106.066L91.924 91.924" fill-rule="evenodd" fill="none" stroke="#fff4d9" stroke-width="4"/>
+  <text x="79.903" y="87.903" text-anchor="middle" fill="#fff4d9" font-family="Lato" font-size="23" letter-spacing="0">8</text>
+  <text x="0" y="-71" text-anchor="middle" fill="#fff4d9" font-family="Barlow Semi Condensed, sans-serif" font-size="14" letter-spacing="2">RPM &#xD7; 1000</text>
+  <text x="0" y="114" text-anchor="middle" fill="#ffb627" font-family="Lato" font-size="17" letter-spacing="2">KM/H</text>
+  <g transform="translate(-148 85)">
+    <circle cx="0" cy="0" r="59" fill="#102932"/>
+    <circle cx="0" cy="0" r="53" fill="#ffb627"/>
+    <circle cx="0" cy="0" r="48" fill="none" stroke="#102932" stroke-width="1.8"/>
+    <text x="0" y="34" text-anchor="middle" fill="#102932" font-family="Lato" font-size="14" letter-spacing="1">GEAR</text>
+  </g>
+</svg>

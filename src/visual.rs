@@ -1,5 +1,6 @@
 mod audio;
 mod cameras;
+pub(crate) mod club;
 mod coachwork;
 mod cockpit;
 pub(crate) mod garage_menu;
@@ -9,6 +10,7 @@ mod preferences;
 mod race_hud;
 mod skid_marks;
 mod spray;
+mod title;
 mod tyres;
 use super::instruments::Instruments;
 use super::*;
@@ -37,6 +39,7 @@ pub(super) struct View {
     paint: coachwork::Paint,
     camera_mode: cameras::Mode,
     paused_for_focus: bool,
+    pub(super) title: bool,
     pub(super) engineering: bool,
     pub(super) clean: bool,
     pub(super) garage: bool,
@@ -86,7 +89,16 @@ fn pace_render(mut deadline: Local<Option<Instant>>) {
     *deadline = Some(next_frame_deadline(target, now));
 }
 
-pub fn run(s: Session) -> anyhow::Result<()> {
+fn prepare_title(s: &mut Session) -> anyhow::Result<bool> {
+    let show = !s.opts.skip_title && !s.opts.garage && !s.pilot && s.replay.is_none();
+    if show {
+        s.pause()?;
+    }
+    Ok(show)
+}
+
+pub fn run(mut s: Session) -> anyhow::Result<()> {
+    let title = prepare_title(&mut s)?;
     let next = std::rc::Rc::new(std::cell::RefCell::new(None::<std::process::Command>));
     let root = std::env::current_exe()?.parent().unwrap().join("assets");
     let root = if root.is_dir() {
@@ -104,6 +116,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
         rev_gauge: race_hud::RevGauge::load(),
         paint: coachwork::Paint::load(),
         garage: s.opts.garage,
+        title,
         inventory: inventory(&s),
         settings: Some(drive_settings::Settings::new(&s)),
         ..default()
@@ -132,6 +145,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
             Startup,
             (
                 setup,
+                title::setup,
                 race_hud::setup,
                 instruments::setup,
                 instruments::setup_map,
@@ -141,6 +155,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
         .add_plugins(MaterialPlugin::<circuit_art::Pavement>::default())
         .add_plugins(MaterialPlugin::<circuit_art::Foliage>::default())
         .add_plugins(MaterialPlugin::<lighting::Sky>::default())
+        .add_plugins(UiMaterialPlugin::<instruments::CourseProgress>::default())
         .add_plugins(performance::PerformancePlugin)
         .add_systems(FixedUpdate, drive)
         .add_systems(
@@ -148,6 +163,7 @@ pub fn run(s: Session) -> anyhow::Result<()> {
             (
                 garage_menu::interact,
                 controls,
+                title::update.run_if(|view: Res<View>| view.title),
                 draw,
                 cameras::frame,
                 race_hud::update,
@@ -158,18 +174,11 @@ pub fn run(s: Session) -> anyhow::Result<()> {
                 garage_menu::guide,
                 garage_menu::live_inputs,
                 instruments::graph,
+                instruments::update_map,
             )
                 .chain(),
         )
-        .add_systems(
-            Update,
-            (
-                tag_wheels,
-                animate_wheels,
-                draw_objects,
-                instruments::update_map,
-            ),
-        )
+        .add_systems(Update, (tag_wheels, animate_wheels, draw_objects))
         .add_plugins(install_close);
     skid_marks::install(&mut app);
     spray::install(&mut app);
@@ -489,6 +498,9 @@ fn drive(
     keys: Res<ButtonInput<KeyCode>>,
     w: Query<&Window, With<PrimaryWindow>>,
 ) {
+    if view.title {
+        return;
+    }
     if view.wait_for_wheel_focus(w.single().is_ok_and(|w| w.focused), &mut s) {
         return;
     }
@@ -555,6 +567,9 @@ fn controls(
     mut exit: MessageWriter<AppExit>,
     mut fixed: ResMut<Time<Fixed>>,
 ) {
+    if v.title {
+        return;
+    }
     // A wheel session can remain focus-paused without another simulation step.
     if s.cancel.load(Ordering::Relaxed) {
         if s.detail.is_empty() {
@@ -1168,6 +1183,42 @@ mod driving_view_tests {
         let tape: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         fs::remove_file(path).unwrap();
         assert_eq!(tape["inputs"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn title_keeps_the_clock_and_forces_idle_until_start() {
+        let mut s = crate::session_tests::session(false, false);
+        s.armed = true;
+        assert!(prepare_title(&mut s).unwrap());
+        assert!(!s.armed && s.resume_armed);
+        assert!(s.driving == DrivingState::GaragePaused);
+        assert_eq!(s.car.tick, 0);
+        s.resume().unwrap();
+        assert!(s.armed && s.driving == DrivingState::Driving);
+        s.disarm().unwrap();
+    }
+
+    #[test]
+    fn title_never_interrupts_the_garage_an_automated_run_or_a_restart() {
+        let mut s = crate::session_tests::session(true, false);
+        assert!(!prepare_title(&mut s).unwrap());
+        s.opts.garage = false;
+        s.pilot = true;
+        assert!(!prepare_title(&mut s).unwrap());
+        s.pilot = false;
+        s.replay = Some(Vec::new());
+        assert!(!prepare_title(&mut s).unwrap());
+        s.replay = None;
+        s.opts.record = None;
+        let command = drive_settings::Settings::new(&s).command(&s).unwrap();
+        let crate::Command::Play(opts) =
+            Cli::parse_from(std::iter::once(command.get_program()).chain(command.get_args()))
+                .command
+        else {
+            panic!()
+        };
+        s.opts = opts;
+        assert!(!prepare_title(&mut s).unwrap());
     }
 
     #[test]
